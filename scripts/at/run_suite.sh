@@ -78,11 +78,11 @@ n-=len(sk); print('suite $S env $env exec $EID $s', n-len(f), '/', n, ('（跳�
 [print('   ', l['message'][7:220]) for l in f]")
 
       if [ -n "$B0" ] && [ -n "$B1" ] && [ "$B0" != "$B1" ]; then
-        echo "$OUT" | head -1 | sed "s/$/ （测试服中途换版 $B0→$B1，本环境作废，需重跑）/"; break
+        echo "$OUT" | head -1 | sed "s/$/ （测试服中途换版 ${B0}→${B1}，本环境作废，需重跑）/"; break
       fi
       NF=$(echo "$OUT" | tail -n +2 | grep -c .)
       if [ "$attempt" = 1 ] && [ "$NF" -gt 0 ]; then
-        FIRST=$(echo "$OUT" | tail -n +2); echo "suite $S env $env 首跑 $NF 条失败（exec $EID），立即重跑一次看是否偶发"; continue
+        FIRST=$(echo "$OUT" | tail -n +2); echo "suite $S env $env 首跑 $NF 条失败（exec ${EID}），立即重跑一次看是否偶发"; continue
       fi
       echo "$OUT"
       if [ -n "$FIRST" ]; then

@@ -23,11 +23,18 @@ def format_text(text):
     import importlib.util
     source = next((x for x in (Path.home() / "qa-agent/console.py", Path(__file__).resolve().parent.parent / "qa-agent-windows/console.py") if x.exists()), Path("/nonexistent"))   # launchd 读不了桌面，先用已部署的那份（11-25）
     if source.exists():
-        spec = importlib.util.spec_from_file_location("qa_notice_layout", source)
-        layout = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(layout)
-        if hasattr(layout, "notification_body"):
-            return layout.notification_body(text)
+        import sys
+        sys.path.insert(0, str(source.parent))   # 4.0 的 console.py 会 import 同目录的 projects 等模块（11-30 升级后 -I 下找不到，机器人通知全失败）
+        try:
+            spec = importlib.util.spec_from_file_location("qa_notice_layout", source)
+            layout = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(layout)
+            if hasattr(layout, "notification_body"):
+                return layout.notification_body(text)
+        except Exception:
+            pass   # 排版函数加载不了也要把通知发出去，走下面的本地排版
+        finally:
+            sys.path.remove(str(source.parent))
     parts = re.split(r"(```[\s\S]*?```|`[^`\n]+`)", str(text or ""))
     for i in range(0, len(parts), 2):
         parts[i] = re.sub(r"\r\n?", "\n", parts[i].replace("\\r\\n", "\n").replace("\\n", "\n"))

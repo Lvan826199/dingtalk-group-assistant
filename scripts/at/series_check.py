@@ -99,7 +99,10 @@ def candidates(c):
 
 def main():
     rc = 0
+    only = os.environ.get("ENVS", "").split()   # 和 run_suite 一样只核本轮要跑的环境（11-30：163 没剧可换时单独跑其余环境）
     for env, (sid, pf, ver, build) in ENVS.items():
+        if only and str(env) not in only:
+            continue
         c = Client(sid, pf, ver, build)
         if c.login().get("code") != 0:
             print(f"env {env} {sid} 登录失败", flush=True)
