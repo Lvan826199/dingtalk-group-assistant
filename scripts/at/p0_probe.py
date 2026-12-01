@@ -43,7 +43,7 @@ def deployed():
 
 
 def contract():
-    raw = subprocess.check_output(["git", "-C", SERVER, "show", "origin/dev:api/openapi/app-v1.yaml"])
+    raw = subprocess.check_output(["git", "-C", SERVER, "show", os.environ.get("CONTRACT_REF", "origin/dev") + ":api/openapi/app-v1.yaml"])
     out = subprocess.check_output(["uv", "run", "-q", "--no-project", "--with", "pyyaml", "python", "-c",
                                    "import sys,yaml,json;print(json.dumps(yaml.safe_load(sys.stdin.read())))"], input=raw)
     return json.loads(out)
@@ -161,7 +161,7 @@ def main():
     os.makedirs(os.path.join(HERE, "../../runs/p0"), exist_ok=True)
     tag = os.environ.get("AT_TAG", "")  # 例如合同版本，避免同一测试服版本的多次探测互相覆盖
     out = os.path.join(HERE, f"../../runs/p0/{time.strftime('%Y-%m-%d')}-{pf}-{v0}{tag}.json")
-    contract_rev = subprocess.check_output(["git", "-C", SERVER, "rev-parse", "--short", "origin/dev"]).decode().strip()
+    contract_rev = subprocess.check_output(["git", "-C", SERVER, "rev-parse", "--short", os.environ.get("CONTRACT_REF", "origin/dev")]).decode().strip()
     json.dump({"version_start": v0, "version_end": v1, "contract": contract_rev, "sid": sid, "pf": pf, "results": results, "calls": c.log},
               open(out, "w"), ensure_ascii=False, indent=1)
     print("结果", os.path.normpath(out))

@@ -20,8 +20,9 @@ if [ -n "$EDIT" ]; then
 else
   # 新入口要求正文同时包含 <@openDingTalkId> 占位符；只传 at flag 会返回成功但消息不产生真实 @。
   if [ -n "${3:-}" ]; then
-    MENTIONS=$(printf '%s' "$3" | python3 -c 'import sys; print(" ".join("<@" + x.strip() + ">" for x in sys.stdin.read().split(",") if x.strip()))')
-    TEXT="$MENTIONS"$'\n\n'"$TEXT"
+    # 正文里已写了的 <@id> 不再补（12-01 本人：@ 出现两次）
+    MENTIONS=$(printf '%s' "$3" | python3 -c 'import sys; t=sys.argv[1]; print(" ".join("<@" + x.strip() + ">" for x in sys.stdin.read().split(",") if x.strip() and "<@" + x.strip() + ">" not in t))' "$TEXT")
+    [ -n "$MENTIONS" ] && TEXT="$MENTIONS"$'\n\n'"$TEXT"
   fi
   # 先记一笔「值守发出」，助手据此不把它当本人消息回「已收到」（11-24）
   python3 -I -c "import json,os,sys,time;open(os.path.expanduser('~/qa-agent/logs/duty_outbox.jsonl'),'a',encoding='utf-8').write(json.dumps({'ts':time.time(),'cid':sys.argv[1],'text':sys.argv[2]},ensure_ascii=False)+'\\n')" "$1" "$TEXT" 2>/dev/null

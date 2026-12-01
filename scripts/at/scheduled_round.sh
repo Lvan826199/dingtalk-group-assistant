@@ -15,13 +15,14 @@ LOG="$DIR/$(date +%F)-$SLOT.log"; STATE="$DIR/state.json"
 exec >>"$LOG" 2>&1
 echo "== $(date '+%F %T') 定时回归 $SLOT"
 cur() { curl -s -m 10 https://api-test.example.com/actuator/info | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["git"]["commit"]["id"][:7])' 2>/dev/null; }
-git -C "$SERVER" fetch -q origin dev 2>/dev/null
-REV=$(git -C "$SERVER" log -1 --format=%h origin/dev -- api/openapi/ 2>/dev/null)
+git -C "$SERVER" fetch -q origin 2>/dev/null
 # 等版本稳定 3 分钟（最多 30 分钟）
 last=""; stable=0
 for i in $(seq 1 60); do c=$(cur); [ -z "$c" ] && echo "$(date +%T) 取不到测试服版本，30 秒后重试"; if [ -n "$c" ] && [ "$c" = "$last" ]; then stable=$((stable+1)); else stable=0; last=$c; fi; [ $stable -ge 6 ] && break; sleep 30; done
 BUILD=$last
 [ -z "$BUILD" ] && { echo "测试服 actuator 取不到版本，放弃本轮"; echo "STATUS=ERROR" ; exit 1; }
+# 合同 rev 取测试服当前部署提交里的 app-v1.yaml（12-01 合同维护人：以部署提交的合同为准）；dev↔候选切换时合同不同就走 on_contract_change
+REV=$(git -C "$SERVER" log -1 --format=%h "$BUILD" -- api/openapi/ 2>/dev/null || git -C "$SERVER" log -1 --format=%h origin/dev -- api/openapi/ 2>/dev/null)
 read -r PREV_BUILD PREV_REV < <(python3 -I -c "import json;d=json.load(open('$STATE'));print(d.get('build',''),d.get('rev',''))" 2>/dev/null || echo " ")
 echo "测试服 ${BUILD}（上轮 ${PREV_BUILD:-无}）  合同 ${REV}（上轮 ${PREV_REV:-无}）"
 if [ "$SLOT" != "1000" ] && [ "$FORCE" != "--force" ] && [ "$BUILD" = "$PREV_BUILD" ] && [ "$REV" = "$PREV_REV" ]; then

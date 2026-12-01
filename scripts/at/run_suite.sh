@@ -34,8 +34,11 @@ fi
 # 不开窗口时开关若是关的，只跳过防刷 A01～A11 用例，其余照常跑、照常计数。
 AA_OPENED=0
 if [ "${AA_WINDOW:-0}" = 1 ] && python3 -I "$(dirname "$0")/anti_abuse_switch.py" status | grep -q "=0"; then
+  # 12-01 合同维护人 定：测试服平时关；10:00 轮临时开、跑完关，开之前、关之后各在测试群说一声
+  AA_GROUP="${QA_TEST_GROUP}"
+  NO_ANNOUNCE=1 bash "$(dirname "$0")/../send.sh" "$AA_GROUP" "【OPS-018｜测试服防刷总开关】接口自动化 10:00 轮现在临时打开 antiAbuseSwitch（防刷用例要用），跑完马上关，期间同一个号连看很多剧详情会被限一阵。" >/dev/null 2>&1
   python3 -I "$(dirname "$0")/anti_abuse_switch.py" on && AA_OPENED=1
-  CLEANUP="$CLEANUP"'; [ "$AA_OPENED" = 1 ] && python3 -I "$(dirname "$0")/anti_abuse_switch.py" off; python3 -I "$(dirname "$0")/aa_platform.py" sync'
+  CLEANUP="$CLEANUP"'; [ "$AA_OPENED" = 1 ] && python3 -I "$(dirname "$0")/anti_abuse_switch.py" off && NO_ANNOUNCE=1 bash "$(dirname "$0")/../send.sh" "$AA_GROUP" "【OPS-018｜测试服防刷总开关】接口自动化 10:00 轮跑完，antiAbuseSwitch 已关回去。" >/dev/null 2>&1; python3 -I "$(dirname "$0")/aa_platform.py" sync'
 fi
 # 防刷用例由平台自己判断（11-23 平台 d41cfbf0）：A01～A11 已设执行条件 antiAbuseSwitch == 1 + 不重试，
 # 开关关着时平台记「跳过」。这里只把开关当前值同步进各环境变量（aa_platform.py），不再临时停用用例。
@@ -52,7 +55,7 @@ for S in "${@:-72}"; do
     fi
     # 3. 记版本：开跑前、跑完各取一次测试服版本，变了这个环境作废（11-23 一天中途换版 3 次）
     # 4. 偶发：首跑有失败就立即再跑一次，重跑通过的记「偶发」不算失败（11-23 K04）
-    FIRST=""
+    FIRST=""; NF=0
     for attempt in 1 2; do
     B0=$(build)
       # 平台同一套件上一轮没结束会返回 409，等它结束（最多 20 分钟）再触发
@@ -69,11 +72,14 @@ for S in "${@:-72}"; do
         sleep 5
       done
       B1=$(build)
-      OUT=$(curl -s -H "Authorization: Bearer $T" "$B/api-executions/$EID/logs" | python3 -I -c "
-import json,sys;L=json.load(sys.stdin)['data']['logs'];sk=[l for l in L if 'skipped' in l['message'][-12:]];f=[l for l in L if 'passed' not in l['message'][-8:] and l not in sk]
+      OUT=$(curl -s -H "Authorization: Bearer $T" "$B/api-executions/$EID/logs" | FIRST_FAILS="$FIRST" python3 -I -c "
+import json,sys,os;L=json.load(sys.stdin)['data']['logs'];sk=[l for l in L if 'skipped' in l['message'][-12:]];f=[l for l in L if 'passed' not in l['message'][-8:] and l not in sk]
 import re
 skip=[l for l in f if '${AA_SKIP:-0}'=='1' and re.match(r'A(0\\d|1[01]) ', l['message'][7:])]
 f=[l for l in f if l not in skip]; n=len(L)-len(skip)
+# 重跑时防刷号已被首跑 A08～A11 冻结，A 用例必然 10400：沿用首跑结果，首跑过了就算过（12-01 根因）
+first=os.environ.get('FIRST_FAILS','')
+if '$attempt'=='2': f=[l for l in f if not re.match(r'A(0\\d|1[01]) ', l['message'][7:]) or l['message'][7:11] in first]
 n-=len(sk); print('suite $S env $env exec $EID $s', n-len(f), '/', n, ('（跳过 %d 条，不计入）' % (len(skip)+len(sk))) if (skip or sk) else '')
 [print('   ', l['message'][7:220]) for l in f]")
 
@@ -81,7 +87,10 @@ n-=len(sk); print('suite $S env $env exec $EID $s', n-len(f), '/', n, ('（跳�
         echo "$OUT" | head -1 | sed "s/$/ （测试服中途换版 ${B0}→${B1}，本环境作废，需重跑）/"; break
       fi
       NF=$(echo "$OUT" | tail -n +2 | grep -c .)
-      if [ "$attempt" = 1 ] && [ "$NF" -gt 0 ]; then
+      # 失败全是预期差异（runs/expected_fail.txt）就不整套重跑：每个环境白跑 12 分钟（12-01 本人：一直失败却一直在跑）
+      EXP="$(dirname "$0")/../../runs/expected_fail.txt"
+      NEW_NF=$NF; [ "$NF" -gt 0 ] && [ -s "$EXP" ] && NEW_NF=$(echo "$OUT" | tail -n +2 | grep . | grep -vF -f "$EXP" | grep -c .)
+      if [ "$attempt" = 1 ] && [ "$NEW_NF" -gt 0 ]; then
         FIRST=$(echo "$OUT" | tail -n +2); echo "suite $S env $env 首跑 $NF 条失败（exec ${EID}），立即重跑一次看是否偶发"; continue
       fi
       echo "$OUT"
@@ -92,5 +101,14 @@ n-=len(sk); print('suite $S env $env exec $EID $s', n-len(f), '/', n, ('（跳�
       fi
       break
     done
+    # 5. 重跑后仍有失败：后面的环境先不跑，停下查原因（12-01 本人：第一次回归失败就该停下来查，不该把后面环境全跑一遍）。CONTINUE_ON_FAIL=1 时照旧跑完
+    # 预期内的失败（runs/expected_fail.txt 每行一个用例名前缀，候选期 search_id 之类）不算，切回 dev 后删掉那行
+    EXP="$(dirname "$0")/../../runs/expected_fail.txt"
+    [ "$NF" -gt 0 ] && [ -s "$EXP" ] && NF=$(echo "$OUT" | tail -n +2 | grep . | grep -vF -f "$EXP" | grep -c .)
+    if [ "$NF" -gt 0 ] && [ -z "${CONTINUE_ON_FAIL:-}" ]; then
+      REST=$(echo ${ENVS:-$DEFAULT_ENVS} | tr ' ' '\n' | sed -n "/^$env\$/,\$p" | tail -n +2 | tr '\n' ' ')
+      [ -n "$REST" ] && echo "suite $S env $env blocked 重跑后仍有 $NF 条失败，先查原因；剩余环境未跑：${REST}"
+      break 2
+    fi
   done
 done

@@ -46,4 +46,14 @@ if quoted:
         pass
 if cid == os.environ.get("QA_NOTIFY_GROUP", ""):   # 在调试群里直接回本人的话，群里已经看得到，不再补一张「已自动回复」（11-24 本人：回了两遍）
     sys.exit(0)
+# 卡片里把 <@加密ID> 换成 @姓名，认不出的写 @某人（12-01 本人：@ 显示一串 ID）
+import re
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "at"))
+try:
+    from post_round import PEOPLE
+except Exception:
+    PEOPLE = {}
+ID_NAME = {v: k for k, v in PEOPLE.items()}
+text = re.sub(r"<@([^>]+)>", lambda m: "@" + ID_NAME.get(m[1], "某人"), text)
+text = re.sub(r"^((?:@\S+\s*)+)\n+", "", text) if re.search(r"】(?:@\S+\s*)+", text) else text   # 开头那行 @ 和标题后的 @ 重复时只留标题后的
 notify_user.send("💬 已自动回复" + (" " + " ".join(nos) if nos else ""), ("" if name.startswith("私聊：") else "群：") + name + "\n时间：" + at + "\n\n" + text, at_me=False)

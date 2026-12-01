@@ -62,7 +62,7 @@ TS_SETUP = "self.set_env_value('ts', global_function.timestamp_ms())"
 
 
 def contract():
-    raw = subprocess.check_output(["git", "-C", SERVER, "show", "origin/dev:api/openapi/app-v1.yaml"])
+    raw = subprocess.check_output(["git", "-C", SERVER, "show", os.environ.get("CONTRACT_REF", "origin/dev") + ":api/openapi/app-v1.yaml"])   # 12-01 合同维护人：以测试服当前部署提交的合同为准
     out = subprocess.check_output(["uv", "run", "-q", "--no-project", "--with", "pyyaml", "python", "-c",
                                    "import sys,yaml,json;print(json.dumps(yaml.safe_load(sys.stdin.read())))"], input=raw)
     return json.loads(out)

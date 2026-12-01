@@ -93,7 +93,10 @@ def main():
         return
     commit = deployed()
     # 合同 rev 取最后一次改 api/openapi 的提交，不是 dev 顶端
-    rev = subprocess.check_output(["git", "-C", SERVER, "log", "-1", "--format=%h", "origin/dev", "--", "api/openapi/"]).decode().strip()
+    try:   # 12-01 合同维护人：合同以测试服当前部署的提交为准
+        rev = subprocess.check_output(["git", "-C", SERVER, "log", "-1", "--format=%h", commit, "--", "api/openapi/"], stderr=subprocess.DEVNULL).decode().strip()
+    except subprocess.CalledProcessError:
+        rev = subprocess.check_output(["git", "-C", SERVER, "log", "-1", "--format=%h", "origin/dev", "--", "api/openapi/"]).decode().strip()
     text, has_new = compose(rounds, commit, rev)
     names = list(DEFAULT_AT)
     if has_new:   # 新失败：加上本轮构建里提交的研发

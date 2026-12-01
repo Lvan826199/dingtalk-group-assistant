@@ -21,7 +21,7 @@ ENVS = {  # 平台环境 id → 账号
     "170": ("at-sid-07", "i", "1.1.0", 1010002),   # iOS 1.1.0（11-26 全量上线，11-27 加）
     "169": ("at-sid-06", "a", "1.1.1", 1010103),
     "168": ("at-sid-05", "a", "1.1.1", 1010102),
-    "163": ("at-sid-01", "a", "1.1.0", 1010001),
+    "163": ("at-sid-08", "a", "1.1.0", 1010001),
     "164": ("at-sid-02", "i", "1.0.9", 1000901),
     "165": ("at-sid-03", "a", "1.1.1", 1010100),
     "166": ("at-sid-04", "i", "1.1.1", 1010101),   # iOS 1.1.1（048 新分支，11-13 加）
@@ -88,12 +88,17 @@ def history(c):
 def candidates(c):
     idx = c.call("/api/drama/index", {}).get("data") or {}
     out = []
-    for t in (idx.get("tabs") or [])[:4]:
-        d = c.call("/api/drama/index/tab", {"htId": t.get("htId") or t.get("id"), "pn": 1, "ps": 30}).get("data") or {}
-        for it in d.get("datas") or []:
-            sid = (it.get("seriesData") or it).get("seriesId")
-            if sid and sid not in out:
-                out.append(sid)
+    # 12-01：只扫前 4 个 tab 第 1 页时 163 候选全解锁完 → 扫全部 tab、每个 tab 前 3 页（只列 id 不看详情，不计防刷）
+    for t in idx.get("tabs") or []:
+        for pn in (1, 2, 3):
+            d = c.call("/api/drama/index/tab", {"htId": t.get("htId") or t.get("id"), "pn": pn, "ps": 30}).get("data") or {}
+            items = d.get("datas") or []
+            for it in items:
+                sid = (it.get("seriesData") or it).get("seriesId")
+                if sid and sid not in out:
+                    out.append(sid)
+            if len(items) < 30:
+                break
     return out
 
 
@@ -115,7 +120,7 @@ def main():
             print(f"env {env} series {cur}《{title}》剩 {n} 对可用", flush=True)
             continue
         print(f"env {env} series {cur}《{title}》只剩 {n} 对，换剧…", flush=True)
-        pick = None
+        pick = best = None
         # 11-16：防刷 OPS-019 一分钟内看超过 50 部不同的剧会封 24 小时（当晚这里连查候选把三个固定号封了）。
         # 每个号最多查 MAX_SCAN 部候选，每次间隔 2 秒，一分钟不超过 30 部
         scanned = 0
@@ -130,6 +135,9 @@ def main():
             if n2 >= PICK_PAIRS:
                 pick = (s, t2, n2)
                 break
+            if n2 >= 2 and (not best or n2 > best[2]):
+                best = (s, t2, n2)
+        pick = pick or best   # 12-01：163 没有满 6 对的剧时退而取对数最多的（≥2 对，够跑一两轮）
         if not pick:
             print(f"env {env} 没找到合适的剧，需要人工换账号或换剧", flush=True)
             rc = 1

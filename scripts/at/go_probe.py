@@ -110,14 +110,15 @@ def main():
     ts = int(time.time() * 1000)
     rows = []   # {path, case, code, message, diffs, data_keys}
 
-    def hcall(path, body, auth=True, drop=()):
+    def hcall(path, body, auth=True, drop=(), cl=None):
         """公共参数放 Header 的调法（remix/*、series/*）。drop 里的公共参数不发该头。"""
         import urllib.request, urllib.error
         from client import BASE, CTX
         h = {"Content-Type": "application/json"}
-        h.update({k: str(v) for k, v in c.common.items()})
+        cl = cl or c
+        h.update({k: str(v) for k, v in cl.common.items()})
         if auth:
-            h.update({"uid": c.uid, "token": c.token})
+            h.update({"uid": cl.uid, "token": cl.token})
         for k in drop:
             h.pop(k, None)
         req = urllib.request.Request(BASE + path, data=json.dumps(body or {}).encode(), method="POST", headers=h)
@@ -131,9 +132,9 @@ def main():
         except ValueError:
             return {"_raw": text[:300]}
 
-    def probe(path, body, case="正向", expect=0, auth=True, drop=(), diff_data=True):
-        header_mode = path.startswith(("/api/go/remix/", "/api/go/series/"))
-        res = hcall(path, body, auth=auth, drop=drop) if header_mode else c.call(path, body, auth=auth, drop=drop)
+    def probe(path, body, case="正向", expect=0, auth=True, drop=(), diff_data=True, cl=None):
+        header_mode = path.startswith(("/api/go/remix/", "/api/go/series/", "/api/go/report/", "/api/go/user/"))
+        res = hcall(path, body, auth=auth, drop=drop, cl=cl) if header_mode else (cl or c).call(path, body, auth=auth, drop=drop)
         code = res.get("code")
         diffs = []
         if diff_data and code == 0:
@@ -181,6 +182,39 @@ def main():
     probe("/api/go/comment/report", {"commentId": 999999999, "reasonId": 1}, case="不存在的评论 → 15010", expect=15010)
     probe("/api/go/comment/replies", {"rootId": 999999999}, case="不存在的一级 → 15010", expect=15010)
     probe("/api/go/comment/list", {"seriesId": series, "episodeId": ep}, case="缺 sort → 10101", expect=10101)
+    # ---- 公共举报 / 屏蔽作者 / 不喜欢（REQ-064，12-01 上测试服；合同在 Apifox 公共举报分支 8923338）
+    # 专用号都是游客，作品相关个人操作要绑 Google/Apple/Facebook → 15117；正向等绑定专用号
+    probe("/api/go/report/reasons", {}, case="省略 targetType 读评论原因")
+    wr = probe("/api/go/report/reasons", {"targetType": "remix_work"}, case="作品举报原因")
+    n_reason = len((wr.get("data") or {}).get("list") or [])
+    rows.append({"path": "/api/go/report/reasons", "case": "作品举报原因共 9 条（含 Not suitable for minors，12-01 合同维护人 定稿）", "expect": 9, "code": n_reason, "ok": n_reason == 9, "diffs": []})
+    print(f"  {'✓' if n_reason == 9 else '✗'} /api/go/report/reasons [作品举报原因 9 条] → {n_reason} 条")
+    # 已绑定专用号（12-01 研发C在测试服置绑定）：同一 sid 绑定后再游客登录会分到新号，所以只用 ~/.config/qa-at/go_bound.json 里存的 uid/token，不重新登录。
+    # 屏蔽和不喜欢当场撤销；举报提交不做正向（进塔台待处理、同号同作品只能一次）
+    bf = os.path.expanduser("~/.config/qa-at/go_bound.json")
+    b = (json.load(open(bf)) if os.path.exists(bf) else {}).get(pf)
+    bc = None
+    if b:
+        bc = Client(sid=b["sid"], pf=b["pf"], app_version=b["app_version"], app_build=b["app_build"])
+        bc.uid, bc.token = b["uid"], b["token"]
+        print(f"  已绑定专用号 {b['sid']} uid {b['uid']}")
+    probe("/api/go/report/submit", {"targetType": "remix_work", "targetId": 999999999, "reasonId": 1}, case="不存在的作品 → 15110", expect=15110, cl=bc)
+    probe("/api/go/user/block", {"blockedUid": other.uid, "action": "block"}, case="block", cl=bc)
+    bl = probe("/api/go/user/block/list", {}, cl=bc)
+    listed = any(x.get("blockedUid") == other.uid for x in ((bl.get("data") or {}).get("list") or []))
+    rows.append({"path": "/api/go/user/block/list", "case": "屏蔽后名单里有对方", "expect": True, "code": listed, "ok": listed, "diffs": []})
+    print(f"  {'✓' if listed else '✗'} /api/go/user/block/list [屏蔽后名单里有对方] → {listed}")
+    probe("/api/go/user/block", {"blockedUid": other.uid, "action": "unblock"}, case="unblock", cl=bc)
+    probe("/api/go/user/block", {"blockedUid": bc.uid if bc else c.uid, "action": "block"}, case="屏蔽自己 → 10101", expect=10101, cl=bc)
+    rw = probe("/api/go/remix/series/works", {"seriesId": REMIX_SERIES, "size": 5}, case="取一件二创作品给不喜欢用")
+    wk = next((x.get("id") for x in ((rw.get("data") or {}).get("list") or []) if x.get("id")), None)
+    if wk:
+        probe("/api/go/user/dislike", {"targetType": "remix_work", "targetId": wk}, case="dislike", cl=bc)
+        probe("/api/go/user/dislike", {"targetType": "remix_work", "targetId": wk, "action": "undo"}, case="undo", cl=bc)
+        probe("/api/go/user/dislike", {"targetType": "remix_work", "targetId": wk, "action": "undo"}, case="重复 undo 仍成功 → 0", cl=bc)
+    else:
+        print("  - 二创开放剧没取到作品，不喜欢正向跳过")
+    probe("/api/go/user/dislike", {"targetType": "remix_work", "targetId": 999999999}, case="不存在的作品 → 15110", expect=15110, cl=bc)
     # ---- 二创（remix）：只读 + 反向
     probe("/api/go/remix/config", {})
     elig = probe("/api/go/remix/eligibility", {"seriesId": series})

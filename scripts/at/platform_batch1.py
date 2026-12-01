@@ -22,8 +22,8 @@ PROJECT = {"name": "APP 接口自动化（OPS-018）", "code": "APP-API",
 COMMON_VARS = [("lang", "en_US", "text")]
 # series 按环境分：每轮金币解锁消耗一集付费集，账号把一部剧解锁完就换剧（11-11 Android 1000058→1000006→1000066，iOS 1000058→1000007→1000059→1000066，series_check.py 自动换；11-16 Android 163→1000007→1000047、165→1000059→1000081）
 ENVS = [
-    {"name": "tac-android", "desc": "测试服 tac，Android 1.1.0（appBuild 1010001），固定设备 at-sid-01", "default": True,
-     "vars": [("sid", "at-sid-01", "text"), ("pf", "a", "text"), ("appVersion", "1.1.0", "text"), ("appBuild", "1010001", "json"), ("series", "1000047", "json")]},
+    {"name": "tac-android", "desc": "测试服 tac，Android 1.1.0（appBuild 1010001），固定设备 at-sid-08（12-01 由 at-sid-01 换，旧号剧解锁光）", "default": True,
+     "vars": [("sid", "at-sid-08", "text"), ("pf", "a", "text"), ("appVersion", "1.1.0", "text"), ("appBuild", "1010001", "json"), ("series", "1000047", "json")]},
     {"name": "tac-ios", "desc": "测试服 tac，iOS 1.0.9（appBuild 1000901），固定设备 at-sid-02", "default": False,
      "vars": [("sid", "at-sid-02", "text"), ("pf", "i", "text"), ("appVersion", "1.0.9", "text"), ("appBuild", "1000901", "json"), ("series", "1000034", "json")]},
     {"name": "tac-android-1010100", "desc": "测试服 tac，Android 1.1.1（appBuild 1010100，048 新分支），新游客专用号 at-sid-03；只对测试服跑（合同维护人 11-12）", "default": False,
