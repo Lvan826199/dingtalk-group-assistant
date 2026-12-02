@@ -97,6 +97,9 @@ class Ctx:
             self.v.update({"episodeId": free[0]["episodeId"], "sno": free[0]["sno"]})
         # 解锁类正向只用「已解锁过的集」，重复解锁跳过、不扣费
         unl = [e for e in eds if e.get("episodeId") in done]
+        # 12-02：探测号解锁记录被清空后，unlock 正向退化成 10101（episodes 为空），各环境用自己的已解锁集反而回 0；没有就先花币解锁一集
+        if not unl:
+            unl = self.unlock_one(c, eds)
         if unl:
             e = unl[0]
             self.v["episodes"] = json.dumps([{"episodeId": e["episodeId"], "sno": e["sno"], "coin": e.get("coin")}])
@@ -107,6 +110,24 @@ class Ctx:
             self.v.update({"actId": a.get("activityId"), "actCate": acts[0].get("cate", a.get("cate")), "curDay": a.get("curDay")})
         user = c.call("/api/user/info").get("user") or {}
         self.v["autoUnlock"] = user.get("autoUnlock", 0)
+
+    @staticmethod
+    def unlock_one(c, eds):
+        paid = [e for e in eds if (e.get("coin") or 0) > 0]
+        if not paid:
+            return []
+        e = paid[0]
+        rich = c.call("/api/user/rich").get("data") or {}
+        if (rich.get("coin") or 0) + (rich.get("bonus") or 0) < e["coin"]:
+            from admin import Admin
+            a = Admin()
+            if not a.login().get("logged_in") or a.add_coin([c.uid], 500).get("code") != 0:
+                print("探测号补币失败，unlock 正向会退化成 10101", flush=True)
+                return []
+        r = c.call("/api/episode/unlock", {"seriesId": SERIES, "cate": 2,
+                                           "episodes": json.dumps([{"episodeId": e["episodeId"], "sno": e["sno"], "coin": e["coin"]}])})
+        print(f"探测号没有已解锁集，先解锁 {SERIES} 第 {e['episodeId']} 集：code={r.get('code')}", flush=True)
+        return [e] if r.get("code") == 0 else []
 
     def value(self, name, schema):
         if name in self.v and self.v[name] is not None:
