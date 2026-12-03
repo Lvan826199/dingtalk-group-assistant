@@ -101,7 +101,10 @@ def main():
     codes = [(st, b.get("code")) for st, b in r]
     print(f"env {env} aa1 {c1.uid} 51 部不同剧：前 50 次 {sorted(set(codes[:50]))}，第 51 次 {codes[50]}", flush=True)
 
-    if codes[50] != (429, 10429):
+    # 10 路并发：服务端按到达顺序计数，被拦的那一次不一定是最后提交的那个（12-03 根因，11-17 起 163/166/168 出现 5 次）。
+    # 判定改成：51 次里恰好 1 次 429/10429、其余都放行，就是第 51 次被拦。
+    blocked = codes.count((429, 10429))
+    if blocked != 1 or len(set(codes)) != 2:
         raise SystemExit(f"env {env} 防刷前置阻塞：51次详情未触发429/10429，先核运行实例开关与配置")
 
     c2 = guest(env, v, 2)
