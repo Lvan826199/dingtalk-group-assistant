@@ -15,7 +15,8 @@ PID = 903
 BASE = "https://rec.example.com"
 ENV = {"name": "reco-test", "desc": "推荐侧测试服（manmiao-series-recom-test），/v1/* 无鉴权，必带 test=1；只跑套件 recommendation"}
 ENV_VARS = [("reco_uid_new", "qa092_new_0001", "text"), ("reco_uid_heavy", "ht4sAWrAg3", "text"),
-            ("reco_ab_exp", "600444_497_1057", "text"), ("reco_ab_ctrl", "600444_497_1056", "text"), ("reco_seed", "1000231", "json")]
+            ("reco_ab_exp", "600444_497_1057", "text"), ("reco_ab_ctrl", "600444_497_1056", "text"), ("reco_seed", "1000231", "json"),
+            ("reco_gblk", "1000083,1000281", "text")]  # 119 delivery 测试前置 2：测试后台全局屏蔽名单里的两部测试剧
 FLOW = "推荐侧 recommendation"
 SUITE = {"name": "推荐侧接口回归", "code": "recommendation",
          "description": "推荐侧 /v1/slots、recommend、similar、rank + 负向 + 092 AC-02 / AC-04 前半。按规则断言，不比固定顺序。"}
@@ -209,6 +210,53 @@ else:
     a = ','.join(['%s/%s' % (c['seriesId'], c['episodeId']) for c in (d.get('tripleColumn') or [])])
     assert a == self.get_env_value('reco_{k}_none'), '未用成绩表（actual=%s）时实验组应退回原规则、与不带分组相同' % rm.get('actual')''')),
     ]
+
+
+# ---- 119 推荐全局屏蔽（REQ-119 R1 AC-02；delivery.md 测试前置 2～5）。只读：不改测试配置（名单/范围只能在测试后台页面改，delivery 无接口做法）。
+# 前置：reco_gblk 两部剧仍在测试名单且启用、范围全勾；推荐侧测完会移除，届时 R119 用例前置断言会明确报「名单已不含」。
+GBLK = r"""
+gb = set([int(x) for x in (self.get_env_value('reco_gblk') or '').split(',') if x.strip()])
+assert gb, '缺变量 reco_gblk'
+"""
+REC_GBLK = GBLK + r"""
+r = response.json(); d = r['data']; sc = (r.get('debug') or {}).get('scenes') or {}
+hit = ['%s:%s' % (s, c['seriesId']) for s, cards in d.items() if s != 'tagIds' for c in cards if c['seriesId'] in gb]
+assert not hit, '全局屏蔽的剧仍下发（AC-02）：%s' % hit
+tot = sum([((v or {}).get('funnel') or {}).get('global_blocked') or 0 for v in sc.values()])
+assert tot > 0, '前置不满足：各版位 funnel.global_blocked 合计为 0，名单可能已不含 %s 或范围被取消' % sorted(gb)
+assert ((sc.get('forY') or {}).get('funnel') or {}).get('global_blocked', 0) >= 1, 'forY 应记 global_blocked ≥ 1（两部剧原在 For You）'
+assert d.get('tripleColumn'), 'HOT 不应为空（空位应由后面的剧补上）'
+"""
+for os_ in ("i", "a"):
+    CASES.append((f"R119-0{1 if os_ == 'i' else 2} 全局屏蔽：recommend 全部版位（en/{os_}）不含名单剧，debug 记 global_blocked（119 AC-02）", "high", "normal",
+                  "依据 119 R1 AC-02、delivery 测试前置 5（debug.scenes.<版位>.funnel.global_blocked）。只读，不改配置。",
+                  get("gblk recommend " + os_, "/v1/recommend", {"uid": "{{reco_uid_new}}", "language": "en", "os": os_, "series_id": "0", "limit": "60", "debug": "1"}, teardown=REC_GBLK)))
+CASES += [
+    ("R119-03 全局屏蔽：rank 三个榜不含名单剧；名单剧若在离线榜里只能以 reason=global_blocked 出现；新剧榜剧少只断言非空（119 AC-02）", "high", "normal",
+     "依据 119 R1 AC-02 / plan 离线+读榜双剔除、delivery 测试前置 4/5。测试服新剧榜只有 2 部，屏蔽 1000281 后剩 1 部补不上，是剧少不是缺陷。",
+     get("gblk rank", "/v1/rank", {"uid": "{{reco_uid_new}}", "language": "en", "os": "i", "debug": "1"}, teardown=GBLK + r"""
+d = response.json()['data']; dbg = (d.get('debug') or {}).get('slots') or {}
+for k in ('rankHot', 'rankNew', 'rankSearch'):
+    assert k in d, '缺榜 %s' % k
+    bad = [x for x in d[k] if x in gb]
+    assert not bad, '%s 仍含全局屏蔽剧（AC-02）：%s' % (k, bad)
+    for it in (dbg.get(k) or {}).get('items') or []:
+        if it.get('seriesId') in gb:
+            assert it.get('outcome') != 'returned' and it.get('reason') == 'global_blocked', '%s debug 里名单剧状态不对：%s' % (k, it)
+assert len(d['rankNew']) >= 1, '新剧榜不应为空（测试服剧少，补不满属预期）'
+assert len(d['rankHot']) == 20 and len(d['rankSearch']) == 20, '热播/热搜空位应由后面的剧补满 20：%d/%d' % (len(d['rankHot']), len(d['rankSearch']))
+""")),
+    ("R119-04 全局屏蔽：similar 种子 1000231 不含名单剧，reason_counts.global_blocked ≥ 1（119 AC-02）", "high", "normal",
+     "依据 119 R1 AC-02、delivery 测试前置 2（两部剧原是 1000231 相似剧第 1、3）/ 5（data.debug.reason_counts.global_blocked）。",
+     get("gblk similar", "/v1/similar", {"uid": "{{reco_uid_new}}", "language": "en", "os": "i", "seriesId": "{{reco_seed}}", "debug": "1"}, teardown=GBLK + r"""
+d = response.json()['data']; xs = d.get('similar') or []
+assert xs, 'similar 不应为空'
+assert not [x for x in xs if x in gb], 'similar 仍含全局屏蔽剧（AC-02）：%s' % xs
+n = ((d.get('debug') or {}).get('reason_counts') or {}).get('global_blocked') or 0
+assert n >= 1, '前置不满足或未过滤：reason_counts.global_blocked=%s' % n
+assert len(xs) == 15, '空位应由后面的剧补满默认 15：%d' % len(xs)
+""")),
+]
 
 
 def main():

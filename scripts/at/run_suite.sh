@@ -90,9 +90,8 @@ n-=len(sk); print('suite $S env $env exec $EID $s', n-len(f), '/', n, ('（跳�
       # 失败全是预期差异（runs/expected_fail.txt）就不整套重跑：每个环境白跑 12 分钟（12-01 本人：一直失败却一直在跑）
       EXP="$(dirname "$0")/../../runs/expected_fail.txt"
       NEW_NF=$NF; [ "$NF" -gt 0 ] && [ -s "$EXP" ] && NEW_NF=$(echo "$OUT" | tail -n +2 | grep . | grep -vF -f "$EXP" | grep -c .)
-      if [ "$attempt" = 1 ] && [ "$NEW_NF" -gt 0 ]; then
-        FIRST=$(echo "$OUT" | tail -n +2); echo "suite $S env $env 首跑 $NF 条失败（exec ${EID}），立即重跑一次看是否偶发"; continue
-      fi
+      # 12-04 本人：首跑有失败就停下查原因，不自动重跑、不跑后面环境（查完手动补跑）
+      [ "$NEW_NF" -gt 0 ] && [ -z "${CONTINUE_ON_FAIL:-}" ] && echo "suite $S env $env 首跑 $NF 条失败（exec ${EID}），停下查原因"
       echo "$OUT"
       if [ -n "$FIRST" ]; then
         FLAKY=$(echo "$FIRST" | while IFS= read -r l; do echo "$OUT" | grep -qF -- "$l" || echo "$l"; done)
