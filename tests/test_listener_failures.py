@@ -109,3 +109,48 @@ def test_exhausted_budget_retries_after_pause(make_agent, monkeypatch):
     assert a.listener_blocked(a.LISTENERS["提醒群"])
     a.LISTENERS["提醒群"]["blocked_until"] = a.time.time() - 1
     assert not a.listener_blocked(a.LISTENERS["提醒群"])
+
+
+def test_single_transient_failure_retries_without_alert(make_agent, monkeypatch):
+    """11-26 18:16：续期时测试群一次「CLI 未就绪就退出」，30 秒后重试就好了，却先给本人发了「监听连接失败」。偶发一次不提醒，重试仍失败才提醒。"""
+    a, notes, _ = make_agent()
+    calls = []
+    class Process:
+        returncode = 1
+        def __init__(self, last):
+            self.stdout = iter([]); self.last = last
+        def wait(self):
+            if self.last:
+                a.UPDATE_EXIT.set()
+    a.in_window = lambda: True
+    a.minutes_left = lambda: 20
+    a.popen = lambda args, **kw: calls.append(args) or Process(len(calls) >= 2)
+    a.listener_wait = lambda *args: None
+    monkeypatch.setattr(a.time, "sleep", lambda *args: None)
+    a.listen([], "测试群")
+    assert len(calls) == 2
+    assert not any("监听连接失败" in title for title, _ in notes)
+
+
+def test_cooldown_after_renew_waits_and_retries_without_alert(make_agent, monkeypatch):
+    """11-27 15:18：四路同时续期，测试群先「CLI 未就绪」，30 秒后撞上订阅冷却（等 60 秒），被当成预算用完停 15 分钟并提醒本人。冷却应等够再试、不提醒。"""
+    a, notes, _ = make_agent()
+    calls = []
+    outputs = [[], ['● Error: [API] personal event: subscription attempt cooldown until 2026-11-27T07:19:28Z\n'], []]
+    class Process:
+        returncode = 1
+        def __init__(self, out, last):
+            self.stdout = iter(out); self.last = last
+        def wait(self):
+            if self.last:
+                a.UPDATE_EXIT.set()
+    a.in_window = lambda: True
+    a.minutes_left = lambda: 20
+    a.popen = lambda args, **kw: calls.append(args) or Process(outputs[len(calls) - 1], len(calls) >= 3)
+    waits = []
+    a.listener_wait = lambda seconds, *args: waits.append(seconds)
+    monkeypatch.setattr(a.time, "sleep", lambda *args: None)
+    a.listen([], "测试群")
+    assert len(calls) == 3 and waits[1] >= 60
+    assert not a.LISTENERS["测试群"].get("retry_blocked")
+    assert not any("监听连接失败" in title for title, _ in notes)

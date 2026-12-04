@@ -227,7 +227,7 @@ def test_history_by_group(make_agent):
     a, console, *_ = _boot(make_agent)
     a.run = lambda args, **k: R(0, _j.dumps({"messages": [{"sender": "乙", "createTime": "2026-11-19 10:02:00", "content": "二"}, {"sender": "甲", "createTime": "2026-11-19 10:01:00", "content": "一"}]}))
     gs = json.loads(_get(console, "/api/groups").read())
-    assert gs == [{"cid": "cidG", "name": "测试群"}]
+    assert [(g["cid"], g["name"]) for g in gs] == [("cidG", "测试群")] and gs[0]["project"]   # 4.0：群列表带项目归属
     h = json.loads(_get(console, "/api/history?cid=cidG").read())
     assert [m["text"] for m in h] == ["一", "二"]                                  # 按时间正序
     assert json.loads(_get(console, "/api/history?cid=cidX").read()) == []      # 没监听的群不给看
@@ -245,10 +245,12 @@ def test_dingtalk_done_and_console_chat_stay_in_sync(make_agent):
 
 
 def test_quoted_reminder_plain_words_close_as_not_mine(make_agent):
-    """11-23：引用提醒回「和我无关，无需回复」要直接当「不归我」关掉，不要当成追问。"""
+    """11-23：引用提醒回「和我无关」直接当「不归我」关掉；12-03 定稿：动作词后面又跟了别的话（「和我无关，无需回复」）不执行，回一行怎么写。"""
     a, console, notes, calls, n1, n2 = _boot(make_agent)
     q = {"message_id": "robot1", "text": f"### ⏰ 1 件超过 2 小时还没处理\n\n**任务：** {n2} / TICKET-832\n\n一位同事：请安排测"}
     a.command({"content": "@提醒助手 和我无关，无需回复", "sender": "本人", "conversation_id": "cidN", "message_id": "m-x", "quoted_message": q})
+    assert n2 in a._open_load() and "要作废请只回" in notes[-1][1]
+    a.command({"content": "@提醒助手 和我无关：无需回复", "sender": "本人", "conversation_id": "cidN", "message_id": "m-y", "quoted_message": q})
     assert n2 not in a._open_load()
     assert any(d["no"] == n2 and "不归我" in d["why"] for d in console.state()["done"])
 
@@ -317,3 +319,20 @@ def test_bare_confirm_goes_to_duty_when_on_duty(make_agent):
     assert not a.for_duty({**e, "content": "#1125-1 发吧"})
     os.remove(flag)
     assert not a.for_duty(e)
+
+
+def test_cards_show_real_group_name_not_alias(make_agent):
+    """11-26 本人：卡片上的群名是部署时起的简称（测试群），不是钉钉里的真实群名；改成真实群名 > group_names > 简称，刷新时不现查钉钉。"""
+    a, console, notes, calls, n1, n2 = _boot(make_agent)
+    try:
+        cards = lambda: [c["group"] for c in console.state()["judge"] + console.state()["send"]]
+        assert set(cards()) == {"测试群"}                          # 只有简称时照旧
+        a.CFG["group_names"] = {"cidG": "测试群"}
+        assert set(cards()) == {"测试群"}                      # 配置里有真实群名就用它
+        console.NAMES["cidG"] = "测试群（钉钉）"
+        assert set(cards()) == {"测试群（钉钉）"}               # 会话列表查到的钉钉群名优先
+        assert not [c for c in calls if "+conversation-info" in c]
+        assert _post(console, {"no": n1, "action": "drop"})["msg"] == "已处理"
+        assert [c["group"] for c in console.state()["done"] if c["no"] == n1] == ["测试群（钉钉）"]   # 已处理里也显示群名，不再是「私聊」
+    finally:
+        console.NAMES.pop("cidG", None); console.stop() if hasattr(console, "stop") else None

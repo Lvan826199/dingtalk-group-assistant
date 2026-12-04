@@ -1,11 +1,26 @@
 """首次建记忆：协作库预填同事 / 需求负责人 + 选中群最近 N 天历史 + 工作目录下的全部 Codex 会话记录，交给 codex exec（只读）提炼成 memory\\*.draft.md，等本人确认。
 用法：python bootstrap_memory.py [天数，默认 30]"""
 import datetime as dt, glob, json, os, re, shutil, subprocess, sys
+for _s in (sys.stdout, sys.stderr):   # 12-01 一位同事 BUG-9：Windows 中文终端（GBK）打印 ✅❌ 等字符会 UnicodeEncodeError 直接崩，改为替换不崩
+    try:
+        _s.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
 
 HOME = os.path.dirname(os.path.abspath(__file__))
 if HOME not in sys.path:
     sys.path.insert(0, HOME)
-CFG = json.load(open(os.path.join(os.path.expanduser("~"), ".qa-agent", "config.json"), encoding="utf-8"))
+CONFIG_DIR = os.environ.get("QA_AGENT_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".qa-agent")   # 和 agent.py / console.py 一样认 QA_AGENT_CONFIG_DIR（12-02）
+try:                                  # utf-8-sig：Windows 记事本存的带 BOM 也能读；坏 / 缺配置给中文提示，不抛栈（12-02 终审）
+    CFG = json.load(open(os.path.join(CONFIG_DIR, "config.json"), encoding="utf-8-sig"))
+    if not isinstance(CFG, dict):
+        raise ValueError("顶层不是 {…}")
+except FileNotFoundError:
+    sys.exit(f"没找到配置文件 {os.path.join(CONFIG_DIR, 'config.json')}：请先按部署文档装好助手、在操作台走完安装向导，再运行这一步。")
+except (OSError, ValueError) as ex:
+    sys.exit(f"配置文件 {os.path.join(CONFIG_DIR, 'config.json')} 读不了（{type(ex).__name__}）：请检查是不是被改坏了（比如少了逗号、引号），改好后再运行。")
+if not str(CFG.get("my_name") or "").strip():
+    sys.exit(f"配置文件 {os.path.join(CONFIG_DIR, 'config.json')} 里还没有你的名字（my_name）：请先在操作台走完安装向导，或在配置里填上 \"my_name\": \"你的钉钉名字\"，再运行这一步。")
 # ---- 开机自启（LaunchAgent / systemd / 计划任务）带的 PATH 很短，找不到装在用户目录下的 AI 命令和钉钉 CLI
 # （macOS 上 claude / codex 默认在 ~/.local/bin，launchd 的 PATH 里没有，11-18 实测）。把常见安装目录补到 PATH 末尾，已有的不重复加。
 def _extend_path():
@@ -30,6 +45,7 @@ AI_PRESETS = {"codex": (["codex", "exec", "--skip-git-repo-check", "--sandbox", 
               "qoder": (["qodercli", "-p", "-o", "text"], "stdin"),
               "dsh": (["dsh", "--profile", "headless", "-"], "stdin")}
 from package_runtime import coordination_root
+from package_tools import legacy_role_name
 COORD = coordination_root(HOME, CFG)
 DAYS = int(sys.argv[1]) if len(sys.argv) > 1 else 30
 EXP = os.path.join(HOME, "history"); MEM = os.path.join(HOME, "memory")
@@ -42,7 +58,12 @@ if os.name == "nt":                                                     # 子进
     si = subprocess.STARTUPINFO(); si.dwFlags |= subprocess.STARTF_USESHOWWINDOW; si.wShowWindow = 0
     NOWIN = {"creationflags": 0x08000000, "startupinfo": si}
 ROLE_CN = {"project_lead": "项目负责人", "server": "服务端", "android": "Android", "ios": "iOS", "h5": "H5", "web": "网页版", "backoffice": "后台 UI",
-           "product": "产品", "qa": "测试", "ops": "运营", "recommendation": "推荐 / 内容分发", "vidstore": "剧中台服务端"}   # 与协作库角色登记对齐（v2.7）
+           "product": "产品", "qa": "测试", "ops": "运营", "recommendation": "推荐 / 内容分发"}   # 与协作库角色登记对齐（v2.7）；vidstore 已不是通用岗位，走 package_tools.legacy_role_name（和向导的 LEGACY_ROLES 同一份）
+
+
+def role_cn(r):
+    return ROLE_CN.get(r) or legacy_role_name(r) or r
+
 
 # 1) 协作库预填：同事角色 + 需求单负责人（只读）
 seed = []
@@ -51,7 +72,7 @@ if os.path.exists(idf):
     ids = json.load(open(idf, encoding="utf-8"))
     for p in (ids.get("people") or []) if isinstance(ids, dict) else ids:   # identities.json 顶层是 {"people": [...]}；以前直接遍历拿到的是键名，预填一直是空的（v2.7 修）
         if isinstance(p, dict) and p.get("status") == "active" and p.get("roles"):
-            seed.append({"事项": "、".join(ROLE_CN.get(r, r) for r in p["roles"]) + " 相关", "负责人": p["display_name"], "在哪找": "项目协作群", "依据": "协作库 identities.json"})
+            seed.append({"事项": "、".join(role_cn(r) for r in p["roles"]) + " 相关", "负责人": p["display_name"], "在哪找": "项目协作群", "依据": "协作库 identities.json"})
 for f in glob.glob(os.path.join(COORD, "features", "*", "feature.yaml")):
     text = open(f, encoding="utf-8", errors="ignore").read()
     title = re.search(r"^title:\s*['\"]?(.+?)['\"]?\s*$", text, re.M)
@@ -86,7 +107,10 @@ def codex(prompt):
 
 # 2) 导出选中群的历史（只读，参数以 `dws chat +chat-messages --help` 为准）
 msgs = []
-for cid, name in {**CFG["groups"], **CFG.get("readonly_groups", {})}.items():
+_groups = {**CFG.get("groups", {}), **CFG.get("readonly_groups", {})}
+if _groups and not DWS:                 # 原来直接把 None 交给 subprocess，报一个看不懂的 TypeError（12-02）
+    sys.exit("没找到钉钉命令行 dws：请先安装 dws 并登录（dws auth login），或把 dws 所在目录加进 PATH，再运行本脚本。")
+for cid, name in _groups.items():
     f = os.path.join(EXP, re.sub(r'[\\/:*?"<>|]', "_", name) + ".json")
     with open(f, "w", encoding="utf-8") as out:
         subprocess.run([DWS, "chat", "+chat-messages", "--group", cid, "--start", start, "--order", "asc", "--page-all",
@@ -185,4 +209,4 @@ open(os.path.join(MEM, "偏好与禁区.draft.md"), "w", encoding="utf-8").write
 open(os.path.join(MEM, "角色.draft.md"), "w", encoding="utf-8").write(
     f"# 角色（{today}）\n\n- 我是：{CFG['my_name']}，角色 {CFG.get('roles')}，负责 {CFG.get('project')}。\n\n## 各群用途\n（部署第 3 步写入）\n\n## 线索\n"
     + "\n".join(f"- {x}" for x in facts["角色线索"]) + "\n")
-print("草稿已写入 memory\\*.draft.md")
+print("草稿已写入", os.path.join("memory", "*.draft.md"))

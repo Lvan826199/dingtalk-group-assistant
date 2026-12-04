@@ -112,7 +112,7 @@ def test_listener_changes_do_not_duplicate_or_restart_other_tasks(make_agent,mon
     a.sync_listeners()
     assert len(started)==4
     a.in_window=lambda:False;a.sync_listeners()
-    assert not a.LISTENER_SPECS
+    assert list(a.LISTENER_SPECS)==['提醒群']  # 12-03：时段外只留提醒群一路
     assert not a.UPDATE_EXIT.is_set()
 
 
@@ -130,7 +130,7 @@ def test_outside_window_service_stays_available_for_user_edits(make_agent,monkey
     a.open_report_window=lambda:None
     a.main()
     assert actions==['waiting'] and a.SERVICE_RUNNING
-    assert not a.LISTENER_SPECS
+    assert list(a.LISTENER_SPECS)==['提醒群']  # 12-03：时段外只留提醒群一路
 
 
 def boot_console(make_agent):

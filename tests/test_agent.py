@@ -135,16 +135,20 @@ def test_report_only_says_sent_after_successful_confirmation(make_agent, fail):
 
 
 
-def test_same_task_from_second_group_reuses_existing_open_item(make_agent):
+def test_same_task_from_second_group_gets_own_item_with_hint(make_agent):
+    """12-02 起跨会话不归并（归并后确认会发回旧会话）：各出各的编号，新事项记下「可能是同一件事」。同一会话里照旧归并。"""
     a, notes, _ = make_agent({"groups": {GROUP: "测试群", "cidH": "协调群"}})
     first = msg("@本人 正式服按 Jira 24680 评论 135790 验 Go 推送", cid=GROUP, mid="msgTASK111")
     second = msg("@本人 已上线，继续按 24680 / 135790 验证", cid="cidH", mid="msgTASK222")
     n1 = a.open_add(first, "draft", "草稿")
     n2 = a.open_add(second, "draft", "重复安排")
-    assert n1 == n2
-    item = a._open_load()[n1]
-    assert item["task_key"] == "comment:135790|jira:24680"
-    assert item["related_message_ids"] == ["msgTASK222"]
+    assert n1 != n2
+    items = a._open_load()
+    assert items[n1]["task_key"] == items[n2]["task_key"] == "comment:135790|jira:24680"
+    assert items[n2]["maybe_same"] == n1 and n1 in a.same_task_hint(n2)
+    third = msg("@本人 24680 / 135790 补一句", cid=GROUP, mid="msgTASK333")
+    assert a.open_add(third, "draft", "同群补充") == n1
+    assert a._open_load()[n1]["related_message_ids"] == ["msgTASK333"]
 
 
 def test_task_key_keeps_issue_number(make_agent):
@@ -165,7 +169,7 @@ def test_auto_reply_commands_rejected_and_readonly_toggle(make_agent):
     a, notes, calls = make_agent({"groups": {GROUP: "测试群"}})
     say = lambda t: a.relevant(msg(t, sender="本人", cid="cidN", mid=t))
     say("测试群 自动回复"); say("确认开启 测试群")
-    assert all("不提供自动回复" in t for t, _ in notes[-2:])
+    assert all("自动回复在操作台按群设置" in t for t, _ in notes[-2:])         # 12-02：4.0 的说明（原来是过期的「不提供自动回复」）
     say("测试群 只看")
     assert not a.can_reply(GROUP)
     a.decide = lambda b: {"action": "reply", "mine": True, "risk": "low", "text": "好"}
@@ -175,10 +179,11 @@ def test_auto_reply_commands_rejected_and_readonly_toggle(make_agent):
     assert a.can_reply(GROUP)
 
 
-def test_v28_notice_once(make_agent):
+def test_v28_notice_no_longer_sent(make_agent):
+    """12-02：v2.8 的「不再自动回复」说明已过期（4.0 可按群开自动回复），从旧版升上来也不再发。"""
     a, notes, _ = make_agent({"groups": {GROUP: "测试群"}, "auto_reply_groups": [GROUP]})
     a.upgrade_ask(); a.upgrade_ask()
-    assert len([t for t, _ in notes if "不再自动回复" in t]) == 1
+    assert not [t for t, _ in notes if "不再自动回复" in t]
 
 
 def test_confirm_sends_and_audits(make_agent):
@@ -313,7 +318,7 @@ def test_self_update_check(make_agent, monkeypatch):
     monkeypatch.setattr(a.urllib.request, "urlopen", lambda *x, **k: Resp(json.dumps({'version':a.VERSION.split()[0],'windows':'package.zip','macos':'package.zip','linux':'package.zip','sha256':{'package.zip':'a'*64}})))
     n = len(notes); a.self_update_check()
     assert len(notes) == n
-    assert a._ver("v2.10") > a._ver("v2.9") and a._ver("v2.7 2026-11-18") == (2, 7)
+    assert a._ver("v2.10") > a._ver("v2.9") and a._ver("v2.7 2026-11-18") == (2, 7, 20261118)   # 发版候选：日期编成最后一段参与比较
 
 
 # ---------------- 保留期（v2.7）
@@ -487,7 +492,7 @@ def test_quoted_confirmation_without_number_sends_the_quoted_draft(make_agent):
     a.decide = lambda b: {"action": "reply", "mine": True, "text": "核对后的结果"}
     a.handle([msg("@本人 核验", mid="mQUOTE")])
     e = msg("@通知助手 可以发送", sender="本人", cid="cidN", mid="confirm-quoted")
-    e["quoted_message"] = {"content": "📝 #QUOTE 草稿待你确认。回 #QUOTE 可以发送。"}
+    e["quoted_message"] = {"content": "### 📝 #QUOTE 草稿待你确认。回 #QUOTE 可以发送。"}
     a.relevant(e)
     assert len(sent(calls)) == 1
     assert "--content" in sent(calls)[0] and "--wait-delivery" in sent(calls)[0]
@@ -501,24 +506,21 @@ def test_ambiguous_quoted_confirmation_does_not_guess_and_notifies(make_agent):
     assert "没能确定" in notes[-1][0]
 
 
-def test_extra_send_instructions_resolve_real_group_member_and_mention(make_agent):
-    a, _, calls = make_agent({"groups": {GROUP: "测试群"}})
+def test_extra_send_instructions_rewrite_for_review_not_send(make_agent):
+    """12-02 终审：「可以发送 + 附加要求」不再改写后直接发，按「问：」让 AI 改草稿，新草稿发回提醒群等本人确认。"""
+    a, notes, calls = make_agent({"groups": {GROUP: "测试群"}})
     a.decide = lambda b: {"action": "reply", "mine": True, "text": "保留验证待办"}
     a.handle([msg("@本人 验证", mid="mEXTRA")])
-    a.ai_exec = lambda *args, **kwargs: json.dumps({"text": "请 项目助手 确定返修范围，保留验证待办。", "at_names": ["项目助手"]})
-    def run(args, **kwargs):
-        calls.append(args)
-        if "+chat-members-list" in args:
-            return R(0, json.dumps({"complete": True, "users": [{"name": "项目助手", "nick": "项目助手", "openDingtalkId": "verified-项目助手"}]}))
-        return R(0, '{"deliveryStatus":"delivered","openMessageId":"sent-extra"}')
-    a.run = run
+    a.ai_exec = lambda *args, **kwargs: json.dumps({"answer": "按要求改好了", "new_draft": "请 项目助手 确定返修范围，保留验证待办。"})
     e = msg("@通知助手 可以发送，并且艾特项目助手，让它定", sender="本人", cid="cidN", mid="confirm-extra")
-    e["quoted_message"] = {"content": "#EXTRA 草稿待你确认"}
+    e["quoted_message"] = {"content": "### #EXTRA 草稿待你确认"}
     a.relevant(e)
-    outbound = [c for c in calls if "+messages-send" in c]
-    assert len(outbound) == 1 and "verified-项目助手" in outbound[0]
-    assert "<@verified-项目助手>" in outbound[0][outbound[0].index("--text") + 1]
-    assert not a._open_load()
+    assert not sent(calls) and "#EXTRA" in a._open_load()
+    assert a.draft_by_no("#EXTRA")[1]["draft"] == "请 项目助手 确定返修范围，保留验证待办。"
+    title, body = notes[-1]
+    assert "AI 的回答" in title and "没有发出" in body and "回「#EXTRA 可以发送」" in body
+    a.command(msg("#EXTRA 可以发送", sender="本人", cid="cidN", mid="confirm-2"))
+    assert len(sent(calls)) == 1 and not a._open_load()
 
 
 def test_extra_send_requirements_failure_keeps_draft_and_notifies(make_agent):
@@ -528,12 +530,12 @@ def test_extra_send_requirements_failure_keeps_draft_and_notifies(make_agent):
     a.ai_exec = lambda *args, **kwargs: "bad JSON"
     a.command(msg("#EXTRA 可以发送，并且艾特项目助手，让它定"))
     assert drafts(a) and a._open_load() and not sent(calls)
-    assert "确认指令处理失败" in notes[-1][0]
+    assert "尚未回答" in notes[-1][0]
 
 
 def test_jira_issue_number_creates_a_durable_task_key(make_agent):
     a, _, _ = make_agent()
-    assert a.task_key(msg("TICKET-845 交易历史验证")) == "jira:845"
+    assert a.task_key(msg("TICKET-845 交易历史验证")) == "jira:TICKET-845"
 
 
 def test_no_for_date_sequence(make_agent):
@@ -606,7 +608,7 @@ def test_task_key_ignores_non_ticket_words(make_agent):
     a, _, _ = make_agent()
     assert a.task_key(msg("编码用 UTF-8，Android-14 上复现")) == ""
     assert a.task_key(msg("utf-8 乱码")) == ""
-    assert a.task_key(msg("TICKET-845 复测")) == "jira:845"
+    assert a.task_key(msg("TICKET-845 复测")) == "jira:TICKET-845"
 
 
 def _outbox(a, rows):

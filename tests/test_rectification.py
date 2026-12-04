@@ -128,7 +128,7 @@ def test_plain_followup_uses_only_unique_quoted_task(make_agent):
     a.open_add({"sender":"同事", "conversation_id":"cidG", "message_id":"msgABCDE", "content":"请核查"}, "escalate", "待核查")
     calls = []
     a.ask_ai = lambda no, text: calls.append((no, text))
-    a.command({"sender":"本人", "conversation_id":"cidN", "message_id":"msgFOLLOW", "content":"为什么又解析失败", "quoted_message":{"text":"#ABCDE AI的回答"}})
+    a.command({"sender":"本人", "conversation_id":"cidN", "message_id":"msgFOLLOW", "content":"为什么又解析失败", "quoted_message":{"text":"### #ABCDE AI的回答"}})
     assert calls == [("#ABCDE", "为什么又解析失败")]
 
 

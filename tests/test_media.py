@@ -100,10 +100,10 @@ def test_unquoted_unrelated_message_keeps_pending_but_quoted_reply_closes(make_a
 
 def test_reply_mentioning_same_ticket_closes_only_that_item(make_agent):
     a, _, _ = make_agent()
-    e1 = {**image_event(), "message_id": "msgAAAA1", "content": "【COMIC-1999-092｜请确认测试进度】"}
+    e1 = {**image_event(), "message_id": "msgAAAA1", "content": "【REQ-1999-092｜请确认测试进度】"}
     e2 = {**image_event(), "message_id": "msgBBBB2", "content": "TICKET-832 请安排测"}
     n1 = a.open_add(e1, "draft", "x"); n2 = a.open_add(e2, "draft", "y")
-    a.close_by_conversation("cidG", {"content": "收到，COMIC-1999-092 接口核对我来测", "quoted_message": {"message_id": "别的消息"}})
+    a.close_by_conversation("cidG", {"content": "收到，REQ-1999-092 接口核对我来测", "quoted_message": {"message_id": "别的消息"}})
     assert n1 not in a._open_load() and n2 in a._open_load()
 
 

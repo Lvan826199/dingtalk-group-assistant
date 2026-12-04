@@ -8,42 +8,86 @@ HERE = os.path.dirname(os.path.abspath(__file__)); QA = os.path.join(HERE, "docs
 DOCS = {"分享-可直接部署并运行AI监控钉钉群并自动处理.md": {"agent.py": "### 3.2 agent.py", "bootstrap_memory.py": "### 3.3 bootstrap_memory.py", "roles/角色职责库.json": "### 3.5 角色职责库.json", "console.py": "### 3.6 console.py", "package_runtime.py": "### 3.7 package_runtime.py"}}   # 只维护内网一份部署文档（11-19 用户：不再单独出一位同事的升级说明）
 SHARE = os.path.expanduser(os.environ.get("DOCS_SHARE_DIR", ""))
 PROGRAM_NAMES = ("agent.py", "bootstrap_memory.py", "roles/角色职责库.json", "console.py", "package_runtime.py")
+# 4.0 新增：两个模块 + 内置岗位包 / 空白项目模板。部门自己的项目资料（packages/ 下其他目录）不进部署文档，由各部门负责人另发，在操作台导入。
+EXTRA_MODULES = ("projects.py", "package_tools.py", "session_tool.py")
+EXTRA_DIRS = ("packages/roles", "packages/project-template")
+EMBED_BEGIN, EMBED_END = "<!-- 4.0-新增文件：开始（build_docs.py 自动生成，别手改） -->", "<!-- 4.0-新增文件：结束 -->"
+
+
+HELP_BEGIN, HELP_END = "<!-- 常用指令：开始（build_docs.py 按 agent.py 的 COMMAND_FORMS 生成，别手改） -->", "<!-- 常用指令：结束 -->"
+
+
+def command_rows(agent_src):
+    """从 agent.py 的写法表 COMMAND_FORMS 取（帮助页写法, 说明）：用 ast 读字面量，不导入 agent.py（导入会读配置）。"""
+    import ast
+    node = next(n for n in ast.parse(agent_src).body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "COMMAND_FORMS")
+    return [(ast.literal_eval(t.elts[2]), ast.literal_eval(t.elts[3])) for t in node.value.elts if ast.literal_eval(t.elts[2])]
+
+
+def help_table(agent_src):
+    import html
+    rows = "".join(f'    <tr><td><code class="cp">{html.escape(a)}</code></td><td>{html.escape(b)}</td></tr>\n' for a, b in command_rows(agent_src))
+    return '\n  <table class="tbl">\n    <tr><th>你说</th><th>它做</th></tr>\n' + rows + "  </table>\n  "
+
+
+def render_help(agent_src, path=os.path.join(HERE, "site", "help.html")):
+    """帮助页「常用指令」表跟写法表同步（单一事实来源，测试也从同一张表生成正例）。"""
+    s = open(path, encoding="utf-8").read()
+    a, b = s.find(HELP_BEGIN), s.find(HELP_END)
+    if a < 0 or b < a:
+        raise SystemExit("help.html 里缺少常用指令表的标记")
+    out = s[:a + len(HELP_BEGIN)] + help_table(agent_src) + s[b:]
+    if out != s:
+        open(path, "w", encoding="utf-8").write(out)
+
+
+def extra_names():
+    out = list(EXTRA_MODULES)
+    for d in EXTRA_DIRS:
+        out += [f"{d}/{n}" for n in sorted(os.listdir(os.path.join(HERE, d))) if os.path.isfile(os.path.join(HERE, d, n))]
+    return out
 
 
 def source_files(preview=False):
-    src = {n: open(os.path.join(HERE, n), encoding="utf-8").read() for n in PROGRAM_NAMES}
+    src = {n: open(os.path.join(HERE, n), encoding="utf-8").read() for n in PROGRAM_NAMES + tuple(extra_names())}
     if preview:
         # 包内默认升级地址必须指向预览服务；正式源码仍保持 8090。
         src = {n: code.replace("https://lvan826199.github.io/dingtalk-group-assistant/", "http://127.0.0.1:8091") for n, code in src.items()}
     for n, code in src.items():
-        json.loads(code) if n.endswith(".json") else compile(code, n, "exec")
+        json.loads(code) if n.endswith(".json") else compile(code, n, "exec") if n.endswith(".py") else None
     return src
+
+
+def embed_extra(s, src, heads):
+    """把 4.0 新增文件按「相对路径 + 全文」生成到模板的标记之间；模板里没有标记就报错（防止悄悄漏嵌）。"""
+    extras = [n for n in src if n not in heads and n not in PROGRAM_NAMES]
+    if not extras:
+        return s
+    a, b = s.find(EMBED_BEGIN), s.find(EMBED_END)
+    if a < 0 or b < a:
+        raise SystemExit("模板里缺少 4.0 新增文件的嵌入标记")
+    parts = []
+    for i, n in enumerate(extras):
+        lang = "python" if n.endswith(".py") else "json" if n.endswith(".json") else "markdown"
+        fence = "````" if "```" in src[n] else "```"
+        parts.append(f"#### 3.8.{i + 1} `{n}`\n\n写入安装目录下的 `{n}`（相对路径，两边斜杠都是 `/`，目录不存在就先建）：\n\n{fence}{lang}\n{src[n].rstrip()}\n{fence}\n")
+    return s[:a + len(EMBED_BEGIN)] + "\n\n" + "\n".join(parts) + "\n" + s[b:]
 
 
 def render_doc(template, target, src, version, heads=None):
     heads = heads or DOCS["分享-可直接部署并运行AI监控钉钉群并自动处理.md"]
     s = open(template, encoding="utf-8").read()
     s = re.sub(r"(?m)^}```[ \t]*$", "}\n```", s)  # 修复旧版 JSON 末尾缺换行的围栏
+    s = embed_extra(s, src, heads)
     for n, h in heads.items():
         fence = "```json\n" if n.endswith(".json") else "```python\n"
         a = s.index(h); b = s.index(fence, a) + len(fence)
         c = re.search(r"^```\s*$", s[b:], re.M).start() + b
         s = s[:b] + src[n].rstrip() + "\n" + s[c:]
-    s = re.sub(r"(版本：|当前版本：)v[0-9][^\s　（]*", r"\g<1>" + re.sub(r"^(v\d+\.\d+)\.\d+", r"\1", version.split()[0]), s, count=1)   # 文档只写大版本
-    s = s.replace(
-        "> **先下载安装包**：打开指南页，按本机系统下载、解压；Windows 双击 `install.cmd`，macOS / Linux 在解压目录运行 `sh install.sh`。装好后把本文件拖给自己的 AI 助手，发「配置」。",
-        "> **直接开始**：把本文件拖给自己的 AI 助手，发「开始」。AI 会按步骤完成配置；如果希望一键安装或方便升级，再从指南页下载对应系统的安装包。",
-    )
-    s = s.replace(
-        "> **已经装过**：首次转到 3.1 先下载安装包并运行安装脚本，以后提醒群收到新版本通知，回「升级」即可。",
-        "> **已经装过**：把本文件拖给 AI 助手发「开始」即可继续使用；想用安装包升级时再运行对应系统的安装脚本，之后提醒群回「升级」即可。",
-    )
-    s = s.replace("## 二、先安装，再配置（AI 助手执行配置，使用者回数字）", "## 二、先配置，安装包可选（AI 助手执行配置，使用者回数字）")
-    s = s.replace(
-        "① 打开 https://lvan826199.github.io/dingtalk-group-assistant/ ，下载对应系统的最新版安装包并解压。Windows 双击 `install.cmd`；macOS / Linux 在解压目录运行 `sh install.sh`。默认装到 `C:\\qa-agent` / `~/qa-agent`，不需要管理员权限。缺 Python 3.10+、钉钉 CLI、Git、Node 或可用 AI 命令时，按中文提示由本人补装；钉钉未登录时本人执行 `dws auth login`，脚本不代登录。\n\n② 将本文件拖给 AI 助手，发「配置」。AI 只做身份、角色职责、群、提醒机器人与记忆；不再重写几千行程序。安装结束会打开操作台；首次空配置的自检会显示待配置项，这是尚未验收完成，不是“全绿”。配置完成后重启服务并运行 `agent.py check`，逐项确认。",
-        "① 将本文件拖给 AI 助手，发「开始」。AI 先按第 1 步检查环境，再确认身份、角色职责、群、提醒机器人与记忆；不需要先找安装目录。\n\n② 如果希望一键安装，再打开指南页下载对应系统的安装包并运行：Windows 双击 `install.cmd`；macOS / Linux 在解压目录运行 `sh install.sh`。默认装到 `C:\\qa-agent` / `~/qa-agent`，不需要管理员权限。安装完成后回到本文件继续配置并运行 `agent.py check`。",
-    )
-    s = re.sub(r"先确认安装包已经装好，再按第二节「配置流程」[^\n]*规则如下：", "先按第二节从第 1 步开始执行；需要一键安装时再使用安装包，不能运行安装包时使用第三节手动安装，规则如下：", s, count=1)
+    # 文档头部的版本和日期都取自 agent.py 的 VERSION（如 "v4.0 2026-11-27"），不手写；小版本号只留大版本（11-24）
+    parts = version.split()
+    shown = re.sub(r"^(v\d+\.\d+)\.\d+", r"\1", parts[0]) + ("".join(" " + p for p in parts[1:2] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p)))
+    s = re.sub(r"(版本：|当前版本：)v[0-9][^\s　（]*(?:[ 　]\d{4}-\d{2}-\d{2})?", lambda m: m.group(1) + shown, s, count=1)
     for i, bk in enumerate(re.findall(r"^```python\n(.*?)^```\s*$", s, re.S | re.M)):
         compile(bk, f"{os.path.basename(target)}#{i}", "exec")
     open(target, "w", encoding="utf-8").write(s)
@@ -62,6 +106,7 @@ def main():
         if not args.approved or subprocess.run([sys.executable, "-I", guard, "正式更新内网和共享盘", args.approved]).returncode:
             parser.error("正式上线要先在调试群拿到梦无矶批准，并用 --approved <消息ID> 运行；只想看效果用 --preview")
     src = source_files(preview=args.preview)
+    render_help(open(os.path.join(HERE, "agent.py"), encoding="utf-8").read())
     ver = re.search(r'VERSION = "([^"]+)"', src["agent.py"]).group(1)
     if not args.preview and not args.docs_only and re.match(r"v\d+\.\d+\.\d+", ver):   # 对外只发大版本（11-24）
         parser.error(f"当前是本地小版本 {ver}，正式上线前先把 VERSION 升成大版本（如 v3.4），并把 CHANGELOG-本地.md 汇总进 CHANGELOG.md")

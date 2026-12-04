@@ -31,7 +31,7 @@
     <p class="lead">监听钉钉工作群，按你的职责范围判断每条消息：能答的写好草稿等你确认，拿不准的先问清楚再决定，不归你的不插话。3.0 起在本机<b>操作台</b>网页上一屏看完、点一下就处理，有新的要处理才弹出来。决策权始终在你手里。</p>
     <div class="hero-actions"><a class="button primary" href="#start">开始上手</a><a class="button ghost" href="files/doc0.md" download="{{DOC0}}">下载部署文档 {{VER_SHORT}}</a></div>
     <div class="doc-tools"><button class="link-button" data-copy-doc>⧉ 复制部署文档</button><span>·</span><a href="view.html?f=doc0.md&n={{DOC0}}&raw=1">以 Markdown 格式查看</a><span>·</span><a href="help.html">使用帮助（日常怎么用）</a></div>
-    <p class="hero-note">产品 / 研发 / 测试 / 运营 / 项目负责人都能用 · Windows / macOS / Linux + 任一 AI 编程助手 + 钉钉 CLI · 装好 AI 工具和钉钉 CLI 后，部署约 3 分钟 · 不自动回复，所有消息你确认后才发</p>
+    <p class="hero-note">产品 / 研发 / 测试 / 运营 / 项目负责人都能用 · Windows / macOS / Linux + 任一 AI 编程助手 + 钉钉 CLI · 装好 AI 工具和钉钉 CLI 后，部署约 3 分钟 · 默认先写草稿，你确认后才发</p>
   </div>
   <div class="hero-card"><div class="chat">
     <div class="msg"><span class="who">同事 · 测试群</span>@你 最新包里 special 改名改完了吗？</div>
@@ -78,35 +78,35 @@
     <div><b>Windows / macOS / Linux</b><span>助手跑在你自己的电脑上，记忆和配置都在本机。</span></div>
     <div><b>AI 编程助手</b><span>你平时用哪个就用哪个（Codex、Claude Code、DSH、WorkBuddy、Trae、Qoder 等）；部署和每条消息的判断都用它。</span></div>
     <div><b>钉钉 CLI（dws）</b><span>你自己扫码登录 <code>dws auth login</code>，不代填任何凭据。</span></div>
-    <div><b>Python 3.10+ / Git / Node</b><span>AI 助手第 1 步先认出你的系统，用什么命令它自己定，再逐个检查。</span></div>
+    <div><b>Python 3.9+ / Git / Node</b><span>AI 助手第 1 步先认出你的系统，用什么命令它自己定，再逐个检查。</span></div>
   </div>
   <div class="guide-layout">
     <div>
       <div class="step-card" id="s1"><div class="step-heading"><span class="no">01</span><h3>下载部署文档，直接开始</h3></div>
-        <ul class="pts"><li>把文档拖给你的 AI 助手，发「开始」；AI 按步骤装好程序、完成配置</li><li>以后升级不用再拖文档：提醒群收到新版本通知，回「<b>升级</b>」就行</li></ul>
+        <ul class="pts"><li>把文档拖给你的 AI 助手，发「开始」；AI 先看你是不是已经装过：没装过就照文档写好程序，装过就只替换程序文件</li><li>以后升级不用再拖文档：提醒群收到新版本通知，回「<b>升级</b>」就行</li></ul>
         <div class="hero-actions" style="margin-top:14px"><a class="button primary" href="files/doc0.md" download="{{DOC0}}">下载部署文档</a><button class="button ghost" data-copy-doc>复制部署文档</button><a class="button ghost" href="view.html?f=doc0.md&n={{DOC0}}">在线看全文</a></div></div>
       <div class="step-card" id="s2"><div class="step-heading"><span class="no">02</span><h3>把文档交给 AI，发「开始」</h3></div>
-        <ul class="pts"><li>AI 会确认身份、职责、群和提醒方式，再建立记忆</li></ul>
+        <ul class="pts"><li>AI 检查环境、写好程序和最小配置、启动后台，浏览器自动打开操作台的<b>安装向导</b></li></ul>
         <div class="cmd"><code>开始</code><button class="copy-button" data-copy="开始">复制</button></div></div>
-      <div class="step-card" id="s3"><div class="step-heading"><span class="no">03</span><h3>确认角色、职责范围和回复规则</h3></div>
-        <ul class="pts"><li><b>有协作库</b>：按协作库认出你的角色和职责</li>
-        <li><b>没有协作库</b>：从<span class="key">角色职责库</span>选，可多选——产品、Android、iOS、H5、网页版、服务端、剧中台、推荐、测试、运营、后台 UI、项目负责人</li>
-        <li>每个角色的职责会念给你，你可以改、可以补，<mark>二次确认后才生效</mark></li></ul>
-        <div class="callout">助手<b>不会在群里自动回复任何消息</b>：所有回复都由你确认后才发；超过 <b>2 小时</b>没处理会再提醒你。</div></div>
-      <div class="step-card" id="s4"><div class="step-heading"><span class="no">04</span><h3>提醒群：有就直接用，没有自动建</h3></div>
-        <ul class="pts"><li><span class="tag-ok">已经有</span>提醒群和机器人：把群名、Webhook 地址、SEC 密钥告诉 AI 助手，<mark>直接绑定，不新建</mark></li>
-        <li><span class="tag-new">还没有</span>AI 助手运行 <code>setup-notify</code>，用钉钉 CLI <b>自动建好</b>只有你自己的提醒群</li>
-        <li>机器人要<b>你点一下</b>（钉钉不允许程序代建，约 1 分钟）：<span class="key">群设置 → 机器人 → 自定义 → 勾「加签」</span></li>
-        <li>把 Webhook 地址和 SEC 密钥<b>直接发在群里</b>，助手自动写进配置、发一条自检，<mark>不用改任何文件</mark></li></ul></div>
+      <div class="step-card" id="s3"><div class="step-heading"><span class="no">03</span><h3>在操作台安装向导里点完四步</h3></div>
+        <ul class="pts"><li><b>选岗位</b>：从内置岗位包选，可多选；都不是就写一句自己负责什么</li>
+        <li><b>选项目</b>：现成项目、新建项目，或导入部门发的项目资料；职能岗位自动跳过</li>
+        <li><b>选群</b>：搜群名勾选，每个群选「可发草稿」或「只看」</li>
+        <li><b>提醒群</b>：新建一个只有你的群，或用已有的群</li></ul>
+        <div class="callout">群、提醒群、机器人<b>都在向导里配</b>，不用 AI 改配置文件。助手<b>默认先写草稿，你确认后才发</b>（你逐群确认开启半自动 / 自动回复的群除外，私聊永不自动回复）；超过 <b>2 小时</b>没处理会再提醒你。</div></div>
+      <div class="step-card" id="s4"><div class="step-heading"><span class="no">04</span><h3>给提醒群加机器人，确认职责范围</h3></div>
+        <ul class="pts"><li>机器人要<b>你点一下</b>（钉钉不允许程序代建，约 1 分钟）：<span class="key">群设置 → 机器人 → 自定义 → 勾「加签」</span></li>
+        <li>把 Webhook 地址和 SEC 密钥<b>填进向导页面</b>，看到「提醒机器人已接通」就好了</li>
+        <li>AI 把你选的岗位职责念给你，你可以改、可以补，<mark>二次确认后才生效</mark></li></ul></div>
       <div class="step-card" id="s5"><div class="step-heading"><span class="no">05</span><h3>配置后自检，确认各项通过</h3></div>
-        <ul class="pts"><li>AI 助手跑一次自检，并下载内置表情包索引</li>
+        <ul class="pts"><li>向导走完后 AI 助手跑一次自检，并下载内置表情包索引</li>
         <li>设好<b>每天 09:00 和登录时自动启动</b>（Windows 计划任务 / macOS LaunchAgent / Linux systemd）</li>
         <li>自检各项通过，并能打开操作台；提醒群收到「<b>助手自检</b>」说明机器人已连通</li></ul>
         <div class="cmd"><code data-win="python C:\qa-agent\agent.py check" data-unix="python3 ~/qa-agent/agent.py check">python C:\qa-agent\agent.py check</code><button class="copy-button" data-copy="python C:\qa-agent\agent.py check">复制</button></div></div>
     </div>
     <aside class="progress-card" aria-label="上手进度"><h3>上手进度 <span id="pc">0 / 5</span></h3><div class="bar"><i id="pb"></i></div>
         <label><input type="checkbox" data-s="1">下载部署文档</label><label><input type="checkbox" data-s="2">交给 AI 助手发「开始」</label>
-      <label><input type="checkbox" data-s="3">确认职责范围</label><label><input type="checkbox" data-s="4">提醒群加机器人</label><label><input type="checkbox" data-s="5">自检通过</label>
+      <label><input type="checkbox" data-s="3">走完安装向导</label><label><input type="checkbox" data-s="4">提醒群加机器人、确认职责</label><label><input type="checkbox" data-s="5">自检通过</label>
       <button class="reset" id="reset">重置进度</button></aside>
   </div>
 </section>
@@ -123,7 +123,7 @@
     <div class="use"><h3>表情和表情包</h3><p>默认关。开了以后只在草稿里建议一张，你确认发送时才一起发；内置约 840 张。</p><div class="tags"><code>表情 开</code><code>表情 关</code><code>表情包</code><code>删表情包 名字</code></div></div>
     <div class="use"><h3>角色职责库</h3><p>对你的 AI 助手说就行；改到你在用的角色，会先念给你二次确认。</p><div class="tags"><code>角色职责库加一个角色</code><code>删掉某个角色</code><code>我换角色了</code></div></div>
     <div class="use"><h3>助手状态</h3><p>在电脑上运行，看环境、今天处理了多少。</p><div class="tags"><code data-win="python C:\qa-agent\agent.py check" data-unix="python3 ~/qa-agent/agent.py check">python C:\qa-agent\agent.py check</code><code data-win="python C:\qa-agent\agent.py status" data-unix="python3 ~/qa-agent/agent.py status">python C:\qa-agent\agent.py status</code></div></div>
-    <div class="use"><h3>实时汇报（按需打开）</h3><p>默认在操作台看状态；需要逐条日志时运行下面命令，加 --once 只看最近 20 条。</p><div class="cmd"><code data-win="python C:\qa-agent\agent.py watch" data-unix="python3 ~/qa-agent/agent.py watch">python C:\qa-agent\agent.py watch</code><button class="copy-button" data-copy="python C:\qa-agent\agent.py watch">复制</button></div></div>
+    <div class="use"><h3>看它正在处理什么</h3><p>打开操作台：顶栏是值守状态，三栏是要你判断 / 草稿待发 / 已处理，点卡片看原会话和 AI 依据。提醒群问「有什么待办」会附上链接。</p><div class="tags"><code>有什么待办</code></div></div>
   </div>
 </section>
 
@@ -133,7 +133,7 @@
     <div class="step-heading"><span class="no">①</span><h3>提醒群收到新版本通知后，回</h3></div>
     <div class="cmd"><code>升级</code><button class="copy-button" data-copy="升级">复制</button></div>
     <ul class="pts"><li>助手下载升级包，校验通过后替换程序、重启，并在提醒群回执新版本</li><li>配置、记忆、草稿和个人规则保留；不回复就不升级</li></ul>
-    <div class="callout">3.0 及更早版本还不会自动升级：这一次把最新部署文档拖给 AI 发「升级到最新版」，以后在提醒群回「升级」即可。不必重建已有记忆。</div>
+    <div class="callout">回「升级」用不了时（3.1 之前的老版本、升级地址失效）：把最新部署文档拖给 AI 发「升级」，AI 按文档「覆盖升级」备份配置和记忆、只替换程序文件，<b>不重走初始化</b>，再运行 check、打开操作台确认。Linux 已装用户先在 systemd 服务里加 <code>KillMode=process</code>，否则回「升级」不生效。</div>
   </div>
 </section>
 
@@ -146,15 +146,15 @@
   <div class="section-heading"><div class="section-kicker">常见问题</div><h2>常见问题</h2></div>
   <div style="margin-top:16px">
     <details><summary>它会不会替我答应别人的需求？</summary><p>不会。派活、排期、要你负责、问能不能做 / 什么时候完成，一律交给你；这是代码和提示词里的硬规则。</p></details>
-    <details><summary>群里会不会突然冒出它的回复？</summary><p>不会。助手没有自动回复：所有回复都先写成草稿，你确认后才以你的名义发出，每条都留痕（谁、何时确认、问过 AI 什么）。</p></details>
+    <details><summary>群里会不会突然冒出它的回复？</summary><p>默认不会：所有回复先写成草稿，你确认后才以你的名义发出，每条都留痕（谁、何时确认、问过 AI 什么）。只有你在监听设置里逐群确认开启了半自动 / 自动回复的群，助手才会直接发；私聊永不自动回复。</p></details>
     <details><summary>会读我的私聊吗？</summary><p>默认不读私聊，只监听部署时你选的群。</p></details>
     <details><summary>凭据存在哪？</summary><p>都在你自己的电脑上（Windows <code>%USERPROFILE%\.qa-agent\config.json</code>，macOS / Linux <code>~/.qa-agent/config.json</code>），不上传、不进仓库；钉钉登录由你自己扫码。</p></details>
     <details><summary>用哪个 AI？</summary><p>你平时用哪个就用哪个，账号、API Key 你自己配，我们不管。部署时 AI 助手会把自己记成「判断用的 AI」；想换就对 AI 助手说「判断改用 Claude Code」。</p></details>
     <details><summary>Mac 上装在哪？</summary><p>装在 <code>~/qa-agent</code>，不要放桌面、文稿或下载：系统隐私保护会让后台任务读不到这些目录。</p></details>
-    <details><summary>跨版本升级会有影响吗？</summary><p>可以直接升级到最新版本，不需要逐级安装。升级会替换程序和部署文档，保留 <code>config.json</code>、<code>memory/</code>、<code>drafts/</code>、工作手册和角色职责库；新配置项只在原配置没有时使用默认值。v2.8 起所有回复先写草稿，必须由你确认后才发送；旧版本的自动回复设置升级后会按提醒群提示处理，不会在你不知情时继续自动发消息。升级前建议备份配置和工作手册，升级完成后重启并运行 <code>agent.py check</code>。</p></details>
+    <details><summary>跨版本升级会有影响吗？</summary><p>可以直接升级到最新版本，不需要逐级安装。升级只替换程序文件，保留 <code>config.json</code>、<code>memory/</code>、<code>drafts/</code>、工作手册和角色职责库；你改过的内置岗位包不覆盖，新版另存为 <code>.new</code>；新配置项只在原配置没有时使用默认值。默认所有回复先写草稿，你确认后才发送（逐群确认开启半自动 / 自动回复的群除外，私聊永不自动回复）；旧版本的自动回复设置升级后会按提醒群提示处理，不会在你不知情时继续自动发消息。升级前建议备份配置和工作手册，升级完成后重启并运行 <code>agent.py check</code>。</p></details>
     <details><summary>表情包为什么不会动？</summary><p>钉钉用 Markdown 图片发出时只显示第一帧，这是钉钉的限制。</p></details>
-    <details><summary>怎样看到每条消息的处理过程？</summary><p>默认在操作台查看状态；按需运行 watch，或设 report_window: true 随后台打开 Windows 控制台、Mac 终端、Linux 桌面终端。窗口先显示最近 20 条，再跟随新记录，带时间、群名、发送人、消息编号和处理结论。草稿待确认、待你决定、发送失败都会分别显示；不会把草稿当成已经发出。旧版本记录无法补出当时未记录的依据，升级后需重启后台。</p></details>
-    <details><summary>关掉汇报窗口会停止助手吗？窗口没动静怎么办？</summary><p>自动窗口只读已有日志，不另开监听；关掉它不影响独立运行的后台，重启后台会重新打开，已有自动窗口则不重复打开。Linux 没有图形桌面时会明确提示并继续写日志。它不会把日志插进已有的 AI 对话。没有新记录时窗口每分钟提示最近记录时间；先确认后台已启动，再用上方 check、status 命令和异常日志排查。窗口打开或心跳存在不能证明每条消息已处理。</p></details>
+    <details><summary>怎样看到每条消息的处理过程？</summary><p>打开操作台：每件事一张卡片，点开能看原会话、AI 的判断依据和问答，草稿待确认、待你决定、已处理分栏显示，不会把草稿当成已经发出。也可以运行上方的 status 命令看今天的处理情况。操作台能打开或有心跳，不代表每条消息都处理成功；有疑问先运行 check。</p></details>
+    <details><summary>到晚上 9 点助手会退出吗？</summary><p>不会。到监听时段结束（默认 21:00）只是暂停监听，进程继续运行，操作台照常能打开；第二天到点自动恢复监听。21:00 之后暂停监听群和私聊；提醒群里你的指令照常处理。</p></details>
     <details><summary>遇到问题找谁？</summary><p>把 AI 助手的报错截图发给梦无矶。</p></details>
   </div>
 </section>

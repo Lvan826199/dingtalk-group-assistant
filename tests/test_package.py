@@ -141,10 +141,11 @@ def test_failed_update_keeps_current_program(make_agent,monkeypatch):
 
 def test_update_receipt_not_deleted_until_notified(make_agent):
     a,notes,_=make_agent();p=Path(a.HOME,'.update-receipt.json')
-    p.write_text(json.dumps({'version':a.VERSION.split()[0]}), encoding="utf-8")
+    import sys; sys.path.insert(0, str(ROOT / 'tools')); import build_package
+    p.write_text(json.dumps({'version':build_package.wire_version(a.VERSION)}), encoding="utf-8")   # 回执里是升级包的版本（日期编成第三段）
     a.notify=lambda *x:False;a.update_receipt();assert p.exists()
     a.notify=lambda *x:notes.append(x) or True;a.update_receipt()
-    assert not p.exists() and notes[-1][0]=='已升级到 '+a.VERSION.split()[0]
+    assert not p.exists() and notes[-1][0]=='已升级到 '+a.ver_label(a.VERSION)
 
 
 
@@ -183,3 +184,55 @@ def test_coordination_path_is_generic_and_preserves_existing(tmp_path):
     another.mkdir(parents=True)
     (another / 'identities.json').write_text('{}', encoding="utf-8")
     assert coordination_root(tmp_path, {}) == str(tmp_path / 'project-coordination')
+
+
+def agent_wire(version):
+    import sys; sys.path.insert(0, str(ROOT / 'tools')); import build_package
+    return build_package.wire_version(version)
+
+
+def test_35_install_upgrades_to_40_with_its_own_updater(built, tmp_path):
+    """已经装好的 3.5 回「升级」时，跑的是 3.5 自己那份升级程序（tests/fixtures/package_runtime_35.py）：
+    只认 4 个程序文件，包里多一个文件就拒绝。4.0 新增的模块和内置包必须能跟着这 4 个文件过去，升级后能正常启动。"""
+    import subprocess
+    out, m = built
+    old = load('package_runtime_35', ROOT / 'tests/fixtures/package_runtime_35.py')
+    src, root, home = tmp_path / 'src', tmp_path / 'install', tmp_path / 'home'
+    assert old.extract_verified(out / m['macos'], m['sha256'][m['macos']], src)['version'] == m['version']   # 3.5 的校验认这个包
+    saved = {}
+    for name in ('memory/角色.md', 'drafts/one.json', '工作手册.md', '角色职责库.json', 'logs/状态.log'):
+        p = root / name; p.parent.mkdir(parents=True, exist_ok=True); saved[name] = ('# 个人资料：' + name).encode(); p.write_bytes(saved[name])
+    for name in old.PROGRAMS:
+        (root / name).write_text('OLD', encoding='utf-8')
+    (home / '.qa-agent').mkdir(parents=True)
+    cfg35 = {"my_name": "本人", "project": "甲项目", "groups": {"cidA": "测试群"}, "readonly_groups": {"cidB": "协调群"}, "notify_group": "cidN", "scope_confirmed": True}
+    (home / '.qa-agent' / 'config.json').write_text(json.dumps(cfg35, ensure_ascii=False), encoding='utf-8')
+    old.apply_programs(src, root)                                           # 3.5 的升级程序把 4 个程序换掉
+    assert not (root / 'projects.py').exists()                              # 它不会多放别的文件
+    env = {**os.environ, 'HOME': str(home), 'USERPROFILE': str(home), 'PYTHONIOENCODING': 'utf-8'}
+    env.pop('QA_AGENT_CONFIG_DIR', None)
+    code = "import agent, console, json; agent.persist_migration(); print(json.dumps([agent.VERSION, sorted(agent.CFG['projects']), agent.CFG['projects']['default']['groups'], len(console.PT.list_role_packages()), [p['id'] for p in console.PT.list_project_packages()]]))"
+    r = subprocess.run([sys.executable, '-c', code], cwd=root, env=env, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-800:]
+    version, pids, groups, families, pkgs = json.loads(r.stdout.strip().splitlines()[-1])
+    assert agent_wire(version) == m['version'] and pids == ['default'] and groups == ['cidA', 'cidB']
+    assert families >= 5 and 'project-example' not in pkgs                     # 岗位包跟过去了；部门项目资料不随升级包（另发）
+    assert (root / 'projects.py').is_file() and (root / 'package_tools.py').is_file() and (root / 'packages/project-template/工作手册.md').is_file()
+    for name, data in saved.items():
+        assert (root / name).read_bytes() == data                           # 个人资料一个字没动
+    disk = json.loads((home / '.qa-agent' / 'config.json').read_text(encoding='utf-8'))
+    assert disk['groups'] == cfg35['groups'] and disk['projects']['default']['name'] == "甲项目"
+    assert json.loads((home / '.qa-agent' / 'config.json.bak-before-4.0').read_text(encoding='utf-8')) == cfg35
+
+
+def test_source_tree_has_nothing_bundled_and_unpack_only_writes_program_files(tmp_path):
+    import base64, zlib
+    assert runtime.BUNDLED == "" and runtime.unpack_bundled(tmp_path) == []
+    blob = {"projects.py": "X = 1\n", "packages/roles/a.json": "{}", "config.json": "{}", "../evil.py": "", "memory/角色.md": "x", "projects/p1/工作手册.md": "x"}
+    runtime.BUNDLED = base64.b64encode(zlib.compress(json.dumps(blob).encode())).decode()
+    try:
+        assert sorted(runtime.unpack_bundled(tmp_path)) == ["packages/roles/a.json", "projects.py"]   # 配置、记忆、各项目目录都不碰
+        assert runtime.unpack_bundled(tmp_path) == []                                                 # 内容没变不重写
+    finally:
+        runtime.BUNDLED = ""
+    assert not (tmp_path / 'config.json').exists() and not (tmp_path.parent / 'evil.py').exists()
