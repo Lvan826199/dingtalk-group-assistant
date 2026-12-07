@@ -25,7 +25,9 @@ while [ "$(date +%s)" -lt "$end" ] && [ "$(date +%s)" -lt "$stop" ]; do
   fi
   for f in "$DIR"/$(date +%F)-*.log; do
     [ -f "$f" ] || continue; st=$(grep -o "STATUS=[A-Z_]*" "$f" | tail -1)
-    if [ -n "$st" ] && [ ! -f "$f.reported" ]; then touch "$f.reported"; echo "$st" > "$MARK/$(basename "$f" .log).result"; echo "定时回归结果 $(basename "$f" .log): $st"; fi
+    if [ -n "$st" ] && [ ! -f "$f.reported" ]; then touch "$f.reported"; echo "$st" > "$MARK/$(basename "$f" .log).result"; echo "定时回归结果 $(basename "$f" .log): $st"
+      # 12-07 本人：异常轮（作废/失败/出错）第一时间机器人告诉本人，不等他问
+      case "$st" in STATUS=POSTED|STATUS=SKIP|STATUS=SENT_PENDING_READBACK) ;; *) python3 -I "$QA/../Desktop/xiaozai/MyProject/app-app/qa-notes/scripts/notify_user.py" "定时回归异常 $(basename "$f" .log)" "$st，我在查原因，查完补跑再报。$(grep -E "停下|作废|blocked|放弃" "$f" | tail -3)" >/dev/null 2>&1 ;; esac; fi
   done
   sleep 60
 done

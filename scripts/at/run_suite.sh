@@ -38,7 +38,8 @@ if [ "${AA_WINDOW:-0}" = 1 ] && python3 -I "$(dirname "$0")/anti_abuse_switch.py
   AA_GROUP="${QA_TEST_GROUP}"
   NO_ANNOUNCE=1 bash "$(dirname "$0")/../send.sh" "$AA_GROUP" "【OPS-018｜测试服防刷总开关】接口自动化 10:00 轮现在临时打开 antiAbuseSwitch（防刷用例要用），跑完马上关，期间同一个号连看很多剧详情会被限一阵。" >/dev/null 2>&1
   python3 -I "$(dirname "$0")/anti_abuse_switch.py" on && AA_OPENED=1
-  CLEANUP="$CLEANUP"'; [ "$AA_OPENED" = 1 ] && python3 -I "$(dirname "$0")/anti_abuse_switch.py" off && NO_ANNOUNCE=1 bash "$(dirname "$0")/../send.sh" "$AA_GROUP" "【OPS-018｜测试服防刷总开关】接口自动化 10:00 轮跑完，antiAbuseSwitch 已关回去。" >/dev/null 2>&1; python3 -I "$(dirname "$0")/aa_platform.py" sync'
+  # 12-07：测试服部署中 502 时关开关失败、开关留在 1，改为最多重试 10 分钟，关成功才发群
+  CLEANUP="$CLEANUP"'; [ "$AA_OPENED" = 1 ] && for _i in $(seq 1 20); do python3 -I "$(dirname "$0")/anti_abuse_switch.py" off && break; echo "关防刷失败（测试服不可用？），30 秒后重试 $_i/20"; sleep 30; done && python3 -I "$(dirname "$0")/anti_abuse_switch.py" status | grep -q "=0" && NO_ANNOUNCE=1 bash "$(dirname "$0")/../send.sh" "$AA_GROUP" "【OPS-018｜测试服防刷总开关】接口自动化 10:00 轮跑完，antiAbuseSwitch 已关回去。" >/dev/null 2>&1; python3 -I "$(dirname "$0")/aa_platform.py" sync'
 fi
 # 防刷用例由平台自己判断（11-23 平台 d41cfbf0）：A01～A11 已设执行条件 antiAbuseSwitch == 1 + 不重试，
 # 开关关着时平台记「跳过」。这里只把开关当前值同步进各环境变量（aa_platform.py），不再临时停用用例。

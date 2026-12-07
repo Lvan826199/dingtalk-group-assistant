@@ -20,7 +20,7 @@ AT_TAG="-c$REV" AT_SID=at-sid-02 AT_PF=i AT_APPVERSION=1.0.9 AT_APPBUILD=1000901
 A="../../runs/p0/$D-a-$BUILD-c$REV.json"; I="../../runs/p0/$D-i-$BUILD-c$REV.json"
 [ -f "$A" ] && [ -f "$I" ] || { echo "探测输出缺失：$A / $I"; exit 1; }
 python3 -I p0_report.py "$A" "$I" | tail -2
-L="../../runs/p0/文档修正清单-$BUILD-合同$REV.md"; [ -f "$L" ] || L="../../runs/p0/文档修正清单-$BUILD.md"   # p0_report 只按 commit 命名（12-01）
+L="../../runs/p0/文档修正清单-$BUILD-合同$REV.md"; [ -f "$L" ] || L=$(ls -t ../../runs/p0/文档修正清单-"$BUILD"-合同*.md 2>/dev/null | head -1); [ -f "$L" ] || L="../../runs/p0/文档修正清单-$BUILD.md"   # 12-07：p0_report 的「合同」后缀可能是部署提交号，不是合同 rev，按通配找
 echo "清单: $L"
 grep -E "^### |^- \[" "$L" | grep -v 待重测 | head -30
 P0_LIST="$L" python3 -I platform_p0.py "$A" 2>&1 | tail -1
