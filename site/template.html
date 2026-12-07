@@ -178,7 +178,15 @@
     <div class="feature"><h3>有新提示条也不用慌</h3><p>操作台顶部可能出现「还有 N 项没设置」，那是新功能的可选设置，不影响现有监听，想配时点「安装向导」。</p></div>
   </div>
   <div class="shots2" style="grid-template-columns:minmax(0,640px)"><figure><div class="shot"><img src="assets/upgrade-addonly.jpg?v={{VER_SHORT}}" alt="3.5 升级后再打开安装向导" loading="lazy"></div><figcaption><b>3.5 升级后</b>。已设置的内容锁定，向导里只能继续添加岗位、项目和群；已有的群和待办原样保留。</figcaption></figure></div>
-  <div class="callout">回「升级」用不了时（3.1 之前的老版本、升级地址失效）：把最新部署文档拖给 AI 发「升级」，AI 按文档「覆盖升级」备份配置和记忆、只替换程序文件，<b>不重走初始化、不丢记忆</b>，再运行 check、打开操作台确认。Linux 已装用户先在 systemd 服务里加 <code>KillMode=process</code>，否则回「升级」不生效。</div>
+  <div class="callout">回「升级」用不了时（3.1 之前的老版本、升级地址失效）：把最新部署文档拖给 AI 发「升级」，AI 按文档「覆盖升级」备份配置和记忆、只替换程序文件，<b>不重走初始化、不丢记忆</b>，再运行 check、打开操作台确认。Linux 用户见下面「Linux 升级」。</div>
+  <div class="step-card" id="linux-upgrade" style="margin-top:24px">
+    <div class="step-heading"><span class="no">Linux</span><h3>Linux 升级：回「升级」后助手没了怎么办</h3></div>
+    <p>3.5 在 Linux 上的自启服务少一行设置，个别情况下回「升级」后旧助手退出了，新版却没起来（提醒群没有新版本回执）。在终端依次执行下面三条，再在提醒群回一次「升级」：</p>
+    <div class="cmd"><code>mkdir -p ~/.config/systemd/user/group-assistant.service.d &amp;&amp; printf '[Service]\nKillMode=process\n' &gt; ~/.config/systemd/user/group-assistant.service.d/killmode.conf</code><button class="copy-button" data-copy="mkdir -p ~/.config/systemd/user/group-assistant.service.d &amp;&amp; printf '[Service]\nKillMode=process\n' &gt; ~/.config/systemd/user/group-assistant.service.d/killmode.conf">复制</button></div>
+    <div class="cmd"><code>systemctl --user daemon-reload</code><button class="copy-button" data-copy="systemctl --user daemon-reload">复制</button></div>
+    <div class="cmd"><code>systemctl --user start group-assistant.service</code><button class="copy-button" data-copy="systemctl --user start group-assistant.service">复制</button></div>
+    <ul class="pts"><li>第三条把助手重新拉起来（还是 3.5），然后回「升级」就能升到 {{VER_SHORT}}</li><li>升到 {{VER_SHORT}} 后助手每次启动会自动补上这行设置，以后升级不用再做</li><li>macOS、Windows 不受影响</li></ul>
+  </div>
 </section>
 
 <section class="block" id="files">
