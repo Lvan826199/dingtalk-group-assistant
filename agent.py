@@ -22,7 +22,7 @@ for _s in (sys.stdout, sys.stderr):   # 12-01 一位同事 BUG-9：Windows 中�
     except (AttributeError, ValueError):
         pass
 
-VERSION = "v4.0 2026-12-02"          # 对外只叫 v4.0，发新版只改日期；升级比较时日期编成第三段（v4.0.20261202，见 _ver / tools/build_package.py wire_version）
+VERSION = "v4.0 2026-12-07"          # 对外只叫 v4.0，发新版只改日期；升级比较时日期编成第三段（v4.0.20261202，见 _ver / tools/build_package.py wire_version）
 HOME = os.path.dirname(os.path.abspath(__file__))
 # 本地随包模块；也支持 python -I agent.py 的手动安装 / 验收。
 if HOME not in sys.path:
@@ -1463,6 +1463,12 @@ def card_draft(text):
     return t if len(t) <= DRAFT_SHOW_CHARS else t[:DRAFT_SHOW_CHARS] + "\n（草稿较长，全文见操作台）"
 
 
+def quoted_draft(text):
+    """卡片上的多行草稿：每行前加「> 」、空行用「>」占位，排版（console.notification_body）原样保留——
+    第二行以后以「时间：/群：/原因：/回「」或 #、- 开头的不会被当成卡片字段或另起一段，空行也不会被吞（12-07）。"""
+    return "\n".join("> " + x.strip() if x.strip() else ">" for x in str(text or "").splitlines()) or ">"
+
+
 def flush_merged(now=None, force=False):
     """把攒着的 draft/ask 合成卡片发出：从第一条起满 2 分钟（force=True 立刻，用于退出 / 升级）。
     草稿按编号直接从草稿文件取全文（12-03：以前从提醒文字里反抠，草稿某行以「原因：」开头就被截断）。
@@ -1479,7 +1485,7 @@ def flush_merged(now=None, force=False):
             m = re.search(CMD_NO, str(t))
             d = draft_by_no(m.group(0))[1] if m else None
             shown = d.get("draft", "") if d else None
-            body = ("草稿：" + card_draft(shown)) if d else merged_line(x)
+            body = ("草稿：\n" + quoted_draft(card_draft(shown))) if d else merged_line(x)
             size = len(body.encode("utf-8")) + 200
             if cur and sum(s for *_, s in cur) + size > MERGE_CARD_BYTES:
                 cards.append(cur); cur = []
@@ -2459,13 +2465,18 @@ def owner_group_command_allowed(e, text):
     return not (quoted.lstrip().startswith("###") or quoted_action_nos(quoted))
 
 
-def group_command(text):
-    """「群列表」看监听的群；「<群名> 只看」以后这个群的草稿也不发（只提醒）；「<群名> 可发草稿」恢复。v2.8 起没有自动回复。"""
+def group_command(text, dry=False):
+    """「群列表」看监听的群；「<群名> 只看」以后这个群的草稿也不发（只提醒）；「<群名> 可发草稿」恢复。v2.8 起没有自动回复。
+    dry=True 只判断认不认（不执行、不回执），给 looks_like_command 用；「自动回复」那张只是说明卡，不算指令。"""
     allg = {**CFG["groups"], **CFG["readonly_groups"]}
+    if dry and text in ("清理记录", "清理原始记录", "群列表", "监听群", "看群"):
+        return True
     if text in ("清理记录", "清理原始记录"):
         n = purge_now()
         notify("🧹 原始记录已清理", f"清掉 {n} 条 / 个（收到的消息原文、群历史导出、旧日志）。提炼好的记忆、草稿和发出留痕没动。平时会自动只保留最近 {CFG.get('keep_days') or '不限'} 天。"); return True
     m = re.fullmatch(r"提醒间隔\s*(关|关闭|0|\d+(?:\.\d+)?)\s*(小时|h|分钟|分|min)?", text, re.I)
+    if m and dry:
+        return True
     if m:
         v = m.group(1)
         mins = 0 if v in ("关", "关闭", "0") else int(float(v) * (60 if (m.group(2) or "小时").lower() in ("小时", "h") else 1))
@@ -2475,7 +2486,7 @@ def group_command(text):
         rows = [f"{n}：{'全部消息' if group_scope(c) == 'all' else '只看 @我'} · {MODE_LABEL.get(group_mode(c), '只看')}" + ("（已暂停）" if c in CFG.get("paused_groups", []) else "")
                 for c, n in allg.items()]
         notify("👥 监听的群", "\n".join(rows) + f"\n改：发「群名 只看」或「群名 可发草稿」；半自动 / 自动回复在操作台「监听设置」里改。\n现在：{reply_mode_desc()}。"); return True
-    if re.fullmatch(AUTO_REPLY_CMD, text):
+    if re.fullmatch(AUTO_REPLY_CMD, text) and not dry:
         # 12-02：原来任何带「自动回复」的话都回一张 v2.8 的「不提供自动回复」，和 4.0 实际相反，原指令也不执行；现在只认开关自动回复的说法
         on = [f"{n}（{'半自动' if group_mode(c) == 'semi' else '自动回复'}）" for c, n in CFG["groups"].items() if group_mode(c) in ("semi", "auto")]
         notify("ℹ️ 自动回复在操作台按群设置", "提醒群里不能开关自动回复。在操作台「监听设置」里给单个群选处理方式：草稿待发（默认，你确认后才发）、"
@@ -2491,6 +2502,8 @@ def group_command(text):
     hit = [c for c, n in allg.items() if name == n] or [c for c, n in allg.items() if name in n]
     if not hit:
         return False                                                       # 12-02：没指到任何群就不是群开关，放行给后面的指令解析 / 对话
+    if dry:
+        return True
     if len(hit) != 1:
         notify("❓ 没认出是哪个群", f"「{name}」匹配到 {len(hit)} 个。发「群列表」看准确群名。"); return True
     cid = hit[0]; gname = allg[cid]
@@ -2505,8 +2518,11 @@ def group_command(text):
     notify("👥 已切换", f"{gname}：" + ("只看，草稿也不往这个群发" if ro else "可发草稿，你确认后发") + off); return True
 
 
-def sticker_command(text):
-    """提醒群表情指令，认了就返回 True。"""
+def sticker_command(text, dry=False):
+    """提醒群表情指令，认了就返回 True。dry=True 只判断认不认，不执行。"""
+    if dry:
+        return bool(re.fullmatch(r"表情\s*(开|关|打开|关闭|on|off)", text, re.I) or text in ("表情包", "表情包库", "看表情包")
+                    or re.fullmatch(r"删(除)?表情包?\s*(\S+)", text))
     m = re.fullmatch(r"表情\s*(开|关|打开|关闭|on|off)", text, re.I)
     if m:
         on = m.group(1).lower() in ("开", "打开", "on")
@@ -3103,7 +3119,7 @@ def quoted_action_nos(quoted):
 
 
 CMD_NO = r"#(?:\d{4}-\d+|[A-Za-z0-9]{5})(?![A-Za-z0-9-])"   # 编号：#月日-序号（#1202-3），或以前的五位编号（#USbGg）；「#bug」这类标签不算编号
-_NOS = CMD_NO + r"(?:\s*(?:[、，,/]|和|及|跟|与)?\s*" + CMD_NO + r")*"
+_NOS = CMD_NO + r"(?:\s*(?:(?:[、，,/]|和|及|跟|与)\s*)?" + CMD_NO + r")*"     # 12-07：分隔符后的空白并进分隔符组，两个 \s* 不再抢同一段空格（原写法指数级回溯）
 SEND_WORD = r"(?:可以发送|可以发|发送|发出|发吧|好的发吧|发)"
 SEND_ALL_WORD = r"(?:全部发送|全部发吧|全部发|全部可以发送|可以全部发送)"
 _TAIL = r"(?:[\s，,。.！!~～、；;]|谢谢|辛苦了|好的|嗯|哈)*"                      # 指令后面只能跟标点和这几个礼貌语
@@ -3165,6 +3181,19 @@ def normalize_command(text):
               or match_command("#" + body[n.start(1):].strip())):
         body = body[:n.start(1)] + "#" + body[n.start(1):]
     return pre + body
+
+
+def looks_like_command(text):
+    """本人指令处理（process_owner_command）会当指令执行的写法都算（12-07：补读到的过期普通问话不发「没有执行」）。
+    认法和执行路径一致：表情 / 群设置 / 提醒间隔 / 待回复，写法表整条、按 #编号 分的段或单行对得上，
+    以及引用卡片时不带编号的「可以发送」「不发」（执行时会用引用里的编号补上）。"""
+    text = normalize_command(_strip_at(text))
+    if not text:
+        return False
+    if sticker_command(text, dry=True) or group_command(text, dry=True) or re.fullmatch(DRAFT_LIST_CMD, text):
+        return True
+    parts = [text] + command_lines(text) + [_strip_at(normalize_command(x)) for x in text.splitlines()]
+    return any(p and (match_command(p) or (not re.search(CMD_NO, p) and match_command("#0000-0 " + p))) for p in parts)
 
 
 def _strip_at(text):
@@ -3660,6 +3689,9 @@ def check_owner_commands(now=None):
                     owner_update({"message_id": rec["message_id"]}, current["stage"], delay_notice=2 if severe else 1)
 
 
+DRAFT_LIST_CMD = r"(看)?草稿|待回复(详细)?|.{0,6}(待办|待处理|要处理|没处理|没回)(的)?(事|消息)?(有哪些|有什么|吗|呢)?[？?]?|还有(什么|啥|哪些)(事|要处理的|没处理的)?[？?]?"
+
+
 def process_owner_command(e):
     """保持本人指令顺序；此函数由专用通道执行，不占用钉钉读取线程。
     开头的 @ 提及先去掉（12-04 真机：点卡片按钮发出的是「@机器人名 #编号 发送」，纯文本 @名字；<@id> 同样去掉，可连续多个），
@@ -3673,7 +3705,7 @@ def process_owner_command(e):
         text = normalize_command(str(e.get("content") or "").strip())
         if sticker_command(text) or (owner_group_command_allowed(e, text) and group_command(text)):
             pass
-        elif re.fullmatch(r"(看)?草稿|待回复(详细)?|.{0,6}(待办|待处理|要处理|没处理|没回)(的)?(事|消息)?(有哪些|有什么|吗|呢)?[？?]?|还有(什么|啥|哪些)(事|要处理的|没处理的)?[？?]?", text):
+        elif re.fullmatch(DRAFT_LIST_CMD, text):
             list_drafts_to_group()
         else:
             command(e)
@@ -3781,6 +3813,10 @@ def relevant(e):
             age = time.time() - event_epoch(e) if has_event_time(e) else 0
             if age > LATE_COMMAND_SECONDS:
                 # 12-02：补读 / 断线后才捞到的旧指令不执行（「全部发送」曾把之后才生成、本人没看过的草稿也发了），请本人确认后重发
+                if not looks_like_command(e.get("content")):          # 12-07：普通聊天 / 问话（问值守的）只记日志，不发提醒
+                    log("补读到过期的本人消息，不像指令，只记录", f"{int(age // 60)} 分钟前", str(e.get("content") or "")[:40])
+                    status_event("过期消息未处理", f"{int(age // 60)} 分钟前发的普通消息，补读才收到", event=e)
+                    return False
                 log("本人指令已过期，不执行", f"{int(age // 60)} 分钟前", str(e.get("content") or "")[:40])
                 status_event("指令过期未执行", f"{int(age // 60)} 分钟前发的，补读才收到", event=e)
                 notify("⏸ 这条指令没有执行", f"你 {event_time(e)} 在提醒群发的：{str(e.get('content') or '')[:160]}\n"
@@ -5195,7 +5231,7 @@ def overdue_card_parts(rows, hrs):
         acts = (["发送", "不发"] if not cut else ["不发"]) if sendable else ["已处理"]
         if len(btns) + len(acts) > OVERDUE_BTN_MAX:
             rest.append(no); continue
-        body.append(line + (f"\n草稿：{text}" if draft.strip() else ""))
+        body.append(line + (f"\n草稿：\n{quoted_draft(text)}" if draft.strip() else ""))
         cmd = "#" + str(no).lstrip("#")                                    # 按钮指令显式带 #（编号本身带了就不重复加）
         btns += [(f"{cmd} {a}", f"{cmd} {a}") for a in acts]
         if draft.strip() and not cut:
@@ -5734,8 +5770,8 @@ def _dws_news():
 def dws_version_check(background=False):
     """每天第一次启动时查一次钉钉 CLI（v2.7：11-18 钉钉发消息故障，旧版 CLI 和服务端对不上时症状一样，早知道早升级）。
     低于最低版本 DWS_MIN：直接自动 dws upgrade -y，升上去了提醒群说一声；没升上去发「版本太旧」并附原因（同一个每天一次的标记，失败也不反复试）。
-    够新再查有没有更新的版本，有就提醒（background=True 时这一步放到后台线程，不耽误启动）。
-    启动时在开始任何监听之前同步调用：12-04 升级 dws 时监听报「找不到 dws」。"""
+    够新再查有没有更新的版本，有就提醒（background=True 时只有这一步放到后台线程）。
+    启动时在开始任何监听之前同步调用：12-04 升级 dws 时监听报「找不到 dws」。所以要升级的那天启动会等升级做完（最多 DWS_UPGRADE_TIMEOUT，5 分钟）。"""
     mark = os.path.join(HOME, "logs", f"dws-version-{dt.date.today()}.checked")
     if os.path.exists(mark):
         return
@@ -5752,6 +5788,40 @@ def dws_version_check(background=False):
         threading.Thread(target=_dws_news, daemon=True).start()
     else:
         _dws_news()
+
+
+def ensure_systemd_killmode():
+    """Linux：自启单元 group-assistant.service 没有 KillMode=process 时补一个 drop-in 并 daemon-reload（12-07 实测对运行中的服务立即生效）。
+    老单元升级时 systemd 会把升级辅助进程连同旧后台一起结束，升级不生效。失败只记日志，不影响启动；非 Linux 不做。"""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        unit_dir = os.path.join(os.path.expanduser("~"), ".config", "systemd", "user")
+        if not os.path.isfile(os.path.join(unit_dir, "group-assistant.service")):
+            return
+        r = run(["systemctl", "--user", "show", "-p", "KillMode", "group-assistant.service"], timeout=30)
+        if r.returncode == 0 and (r.stdout or "").strip() == "KillMode=process":
+            return
+        d = os.path.join(unit_dir, "group-assistant.service.d")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "10-killmode.conf"), "w", encoding="utf-8") as f:
+            f.write("[Service]\nKillMode=process\n")
+        r = run(["systemctl", "--user", "daemon-reload"], timeout=60)
+        log("自启单元补上 KillMode=process", "daemon-reload 退出码", r.returncode)
+    except Exception as ex:
+        log("自启单元补 KillMode 失败", repr(ex)[:200])
+
+
+def background_running():
+    """后台助手是否在运行：试拿一下后台进程的实例锁（main 里的同一把），拿不到就是在跑；出错按没在跑算。"""
+    try:
+        from package_runtime import install_lock
+        with install_lock(os.path.join(HOME, "logs", "instance")):
+            return False
+    except ValueError:
+        return True
+    except Exception:
+        return False
 
 
 PY = "python" if os.name == "nt" else "python3"   # 给人看的命令提示：macOS / Linux 用 python3
@@ -5778,7 +5848,13 @@ def check():
         out = (r.stdout or "") + (r.stderr or "")
         ok = r.returncode == 0 and bool(re.search(r'"authenticated"\s*:\s*true', out))
         print("[通过] dws 已登录" if ok else "[失败] dws 未登录：在终端运行 dws auth login，按提示用钉钉扫码登录后再试")
-        res = dws_auto_upgrade()                                           # 低于最低版本先自动升级一次再判定（12-04）
+        if background_running():                                           # 12-07：后台在跑时不升级（Windows 上 dws.exe 被占用会失败，Mac 上会换掉正在用的 dws），只提示
+            cur = _dws_ver()
+            res = None
+            if _dws_below_min(cur):
+                print(f"[提醒] {_dws_old_text(cur)}（后台助手正在运行，check 不自动升级）")
+        else:
+            res = dws_auto_upgrade()                                       # 低于最低版本先自动升级一次再判定（12-04）
         if res and not res[2]:
             print(f"[通过] 钉钉 CLI 已自动升级到 {_vstr(res[1])}（原来 {_vstr(res[0])}）")
         elif res:
@@ -5885,6 +5961,7 @@ def main():
     if OLD_RUNTIME:
         notify("⚠️ 升级没有完整完成", "升级程序（package_runtime.py）还是旧版，新加的文件没有放好，助手先按现有文件运行。\n"
                "请把 package_runtime.py 也换成新版：把最新的部署文档交给 AI 按『覆盖升级』处理，或在提醒群回「升级」。", force=True)
+    ensure_systemd_killmode()                                              # Linux 老自启单元：补 KillMode=process，回「升级」才不会把升级程序一起结束
     try:
         dws_version_check(background=True)                                 # 钉钉 CLI 低于最低版本就自动升级：放在开始任何监听、收发消息之前
     except Exception as ex:

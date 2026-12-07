@@ -154,6 +154,8 @@ def test_new_todo_pops_console_with_focus_and_can_be_turned_off(make_agent, monk
     no = a.open_add({"sender": "同事丙", "content": "@本人 新事", "conversation_id": "cidG", "message_id": "msgCCCCC33333"}, "escalate", "x")
     import time as _t; _t.sleep(0.3)
     assert opened and "focus=" in opened[-1] and no.lstrip("#") in opened[-1]
+    assert a.looks_like_command("弹出 关") and not a.looks_like_command("怎么又弹出来了？")   # 12-07：过期的「弹出 关」也算指令
+    assert a.CFG["popup"] is True                                          # 只判断，不执行
     a.relevant({"sender": "本人", "content": "弹出 关", "conversation_id": "cidN", "message_id": "p1"})
     assert a.CFG["popup"] is False
     console.POP["t"] = 0; opened.clear()

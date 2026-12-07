@@ -1,4 +1,10 @@
 """安装包升级共用逻辑；仅固定程序可替换，个人资料不属于程序包。"""
+import signal
+import sys
+# 12-07 Linux 实测：3.5 的 systemd 单元没有 KillMode=process，回「升级」时旧主进程一退出，systemd 给整个 cgroup 发 SIGTERM，
+# 把这个升级辅助进程（--finish）也杀了，结果没升级也没重启。辅助进程忽略 SIGTERM，等旧主进程退出后照常替换、重启；起新后台前恢复默认。
+if __name__=='__main__' and '--finish' in sys.argv and sys.platform.startswith('linux'):
+    signal.signal(signal.SIGTERM,signal.SIG_IGN)
 import argparse
 import contextlib
 import ctypes
@@ -10,7 +16,6 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 import tarfile
 import tempfile
 import time
@@ -456,12 +461,16 @@ def _zombie(pid):
         return False
 
 
+def _default_sigterm():
+    signal.signal(signal.SIGTERM,signal.SIG_DFL)
+
+
 def restart(target, python):
     root=Path(target)
     if sys.platform=='darwin' and (Path.home()/'Library/LaunchAgents/com.group-assistant.agent.plist').exists():
         args=['launchctl','kickstart',f'gui/{os.getuid()}/com.group-assistant.agent']
     elif sys.platform.startswith('linux') and (Path.home()/'.config/systemd/user/group-assistant.service').exists():
-        args=['systemctl','--user','restart','group-assistant.service']
+        args=['systemctl','--user','--no-block','restart','group-assistant.service']   # 不加 --no-block 实测会卡到 90 秒超时
     elif os.name=='nt':
         query=subprocess.run(['schtasks','/Query','/TN','QA-群消息助手'],capture_output=True)
         args=['schtasks','/Run','/TN','QA-群消息助手'] if query.returncode==0 else None
@@ -470,7 +479,7 @@ def restart(target, python):
         p=subprocess.run(args,capture_output=True)
         if p.returncode: raise ValueError('重新启动后台失败：请把最新的部署文档交给 AI 按「覆盖升级」处理，或在提醒群回「升级」。')
     else:
-        options={'creationflags':0x08000000} if os.name=='nt' else {'start_new_session':True}
+        options={'creationflags':0x08000000} if os.name=='nt' else {'start_new_session':True,'preexec_fn':_default_sigterm}   # 新后台别继承忽略 SIGTERM
         with (root/'logs/后台.log').open('ab') as log:
             subprocess.Popen([python,str(root/'agent.py')],cwd=root,stdout=log,stderr=log,**options)
 

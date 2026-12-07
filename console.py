@@ -277,14 +277,16 @@ def _wrap_open_add():
 def _wrap_group_command():
     orig = A["group_command"]
 
-    def group_command(text):
+    def group_command(text, dry=False):                                   # dry：只判断认不认（agent.looks_like_command 用），不执行
         m = re.fullmatch(r"弹出\s*(开|关|打开|关闭)", text or "")
+        if m and dry:
+            return True
         if m:
             on = m.group(1) in ("开", "打开")
             A["save_cfg"]("popup", on)
             A["notify"]("🖥 操作台弹出已" + ("打开" if on else "关闭"), "有新的要处理时" + ("会自动把操作台弹到最前面（60 秒内最多一次）" if on else "不再弹出，只发桌面通知和提醒群消息") + "；发「弹出 开 / 关」切换。")
             return True
-        return orig(text)
+        return orig(text, dry) if dry else orig(text)
     A["group_command"] = group_command
 
 
