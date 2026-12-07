@@ -2,11 +2,12 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>群消息助手 · 新手指南</title>
 <script>try{var t=localStorage.getItem('qa-theme');if(t&&t!=='auto')document.documentElement.dataset.theme=t}catch(e){}</script>
-<link rel="stylesheet" href="assets/guide.css?v={{VER_SHORT}}"><script src="assets/marked.min.js"></script></head>
+<link rel="stylesheet" href="assets/guide.css?v={{VER_SHORT}}"><script src="assets/marked.min.js"></script>
+<style>.shots2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:18px;margin-top:22px}.shots2 figure{margin:0}.shots2 .shot{margin:0 0 8px}.shots2 figcaption{font-size:13.5px;color:var(--muted);line-height:1.6}.shots2 figcaption b{color:var(--text)}</style></head>
 <body>
 <header class="site-header"><div class="header-inner">
   <a class="brand" href="#top"><span class="logo">群</span>群消息助手</a>
-  <nav class="header-nav"><a href="#console">操作台</a><a href="#start">快速上手</a><a href="#usage">日常用法</a><a href="#upgrade">升级</a><a href="#faq">常见问题</a><a href="#changelog">更新记录</a><a href="help.html">使用帮助</a></nav>
+  <nav class="header-nav"><a href="#whatsnew">4.0 新功能</a><a href="#console">操作台</a><a href="#start">快速上手</a><a href="#usage">日常用法</a><a href="#upgrade">升级</a><a href="#faq">常见问题</a><a href="#changelog">更新记录</a><a href="help.html">使用帮助</a></nav>
   <div class="theme-picker" role="group" aria-label="页面主题"><button data-t="auto">跟随系统</button><button data-t="light">浅色</button><button data-t="dark">深色</button></div>
 </div></header>
 <div class="shell">
@@ -14,7 +15,9 @@
   <span class="toc-handle" role="button" tabindex="0">大纲</span>
   <b>本页大纲</b>
   <a href="#top">开始</a>
+  <a href="#whatsnew">4.0 大更新</a>
   <a href="#intro">先认识它</a>
+  <a href="#new40">4.0 详细</a>
   <a href="#console">操作台</a>
   <a href="#start">快速上手</a>
   <a href="#usage">日常用法</a>
@@ -42,6 +45,19 @@
   </div></div>
 </section>
 
+<section class="block" id="whatsnew">
+  <div class="section-heading"><div class="section-kicker">4.0 大更新</div><h2>多项目、在任意会话里处理、更不容易误发</h2><p>每条一句话，细节往下看<a href="#new40">「4.0 详细」</a>和<a href="#upgrade">「从 3.5 升级」</a>。</p></div>
+  <div class="feature-grid">
+    <div class="feature"><h3>一人多项目</h3><p>一个人可以同时跟几个项目，每个项目有自己的手册、人员表和提醒；部门发的<b>项目包</b>在操作台一键导入，<b>记忆按项目分开</b>，互不串。</p></div>
+    <div class="feature"><h3>在任意会话里处理</h3><p>装好就自动登记到 Claude Code / Codex。在任意文件夹说「看看群消息助手有什么要处理的」就能看待办、发草稿；把代码目录<b>绑定到项目</b>后只看这个项目。<a href="help.html#session">怎么用</a></p></div>
+    <div class="feature"><h3>超时提醒改成按钮卡片</h3><p>机器人发卡片并 @ 你，每件带「发送 / 不发 / 已处理」按钮，<b>点一下就处理</b>；要改字回「#编号 改成：…」。</p></div>
+    <div class="feature"><h3>指令更严，防误发</h3><p>只认写法表里的说法，<b>对不上就不执行</b>，并回你正确写法；「清空」要再回「确认清空」才执行。</p></div>
+    <div class="feature"><h3>安全加固</h3><p>操作台防止消息里夹带脚本，访问密钥不再留在地址栏、可一键重置；存机器人密钥的配置文件只有你能读。</p></div>
+    <div class="feature"><h3>安装和升级重写</h3><p>已装过的覆盖升级，<b>不丢记忆和草稿</b>、不重走初始化；钉钉 CLI 太旧时自动升级。</p></div>
+    <div class="feature"><h3>操作台更顺手</h3><p>「问 AI」输入框能写多行（Shift+Enter 换行）；新装用安装向导四步配完。</p></div>
+  </div>
+</section>
+
 <section class="block" id="intro">
   <div class="section-heading"><div class="section-kicker">先认识它</div><h2>一条消息进来，会经过这四步</h2><p>只看和你有关的消息；判断交给你自己的 AI（只读模式），执行由脚本完成，每一步都有记录。</p></div>
   <div class="workflow">
@@ -54,6 +70,27 @@
     <div class="oc g"><b>💡 先问清楚</b><span>拿不准就在提醒群问「#编号 问：依据是什么？」，AI 回答或改草稿，不往群里发任何东西。</span></div>
     <div class="oc b"><b>📝 草稿等你确认</b><span>能答的写成草稿发到提醒群，你一句「可以发送」才发出；每条发出的都留痕。</span></div>
     <div class="oc a"><b>🔔 交给你</b><span>派活、排期、承诺、拿不准的一律交给你，绝不替你答应。</span></div>
+  </div>
+</section>
+
+<section class="block" id="new40">
+  <div class="section-heading"><div class="section-kicker">4.0 详细</div><h2>多项目、每群单独设置、私聊、安装向导</h2><p>3.5 是「一个人、一个项目」；4.0 让任何部门、任何岗位都能自己装、自己配。</p></div>
+  <div class="feature-grid">
+    <div class="feature"><h3>多项目并行，互不串</h3><p>每个项目有自己的<b>工作手册、人员表、记忆、提醒机器人</b>，操作台用颜色和顶部标签区分；不同项目的消息同时处理（默认 3 个，可选 1～5）。不属于任何项目的群和私聊归「个人」。</p></div>
+    <div class="feature"><h3>每个群单独选「看什么」</h3><p>默认只看<b>@ 我或提到我</b>的消息；也可以选「全部消息」，由 AI 判断和你有没有关系（更费额度）。</p></div>
+    <div class="feature"><h3>每个群五种处理方式</h3><p><b>草稿待发</b>（默认，推荐）· <b>半自动</b>（命中你指定关键词的简单事项自动回，其余写草稿）· <b>自动回复</b>（不推荐）· <b>只提醒</b> · <b>只记录</b>。</p></div>
+    <div class="feature"><h3>自动回复有三道闸</h3><p>半自动、自动回复都要你<b>勾选确认风险</b>；碰到合同、报价、薪资、付款等敏感词<b>自动停下转人工</b>；每 10 分钟最多 3 条。服务端同样校验，不只靠提示词。</p></div>
+    <div class="feature"><h3>私聊监听（可选）</h3><p>不监听 / 只监听指定的人 / 全部私聊；只提醒，或写草稿等你确认后以你的身份发。<b>私聊永远不自动回复。</b></p></div>
+    <div class="feature"><h3>安装向导：四步配完</h3><p><b>岗位 → 项目 → 群 → 提醒群</b>。助手可以帮你建提醒群，发测试提醒并核对是否真到了群里；第一次全部配完后，基本信息锁住，只能再添加。新增「职能」岗位（行政、财务、人事、法务）。</p></div>
+    <div class="feature"><h3>人员表自动生成</h3><p>选好群后助手读群成员，按职位 → 部门 → 只填名字预填人员表；没填全的标「待补」，由你补上。</p></div>
+    <div class="feature"><h3>提醒更少、更准</h3><p>每个项目可以关掉某几类提醒；短时间多条新事项合并成一条；多项目时提醒带「在操作台查看」链接，点开直达对应项目和事项。</p></div>
+  </div>
+  <div class="shots2">
+    <figure><div class="shot"><img src="assets/wiz-roles.jpg?v={{VER_SHORT}}" alt="安装向导第 1 步：选岗位" loading="lazy"></div><figcaption><b>向导第 1 步：选岗位</b>。可多选，含「职能」（行政 / 财务 / 人事 / 法务）。</figcaption></figure>
+    <figure><div class="shot"><img src="assets/wiz-groups.jpg?v={{VER_SHORT}}" alt="安装向导第 3 步：选群和处理方式" loading="lazy"></div><figcaption><b>向导第 3 步：选群</b>。这次勾选的群统一选「看什么」和处理方式，默认草稿待发；之后在监听设置里逐个改。</figcaption></figure>
+    <figure><div class="shot"><img src="assets/settings-groups.jpg?v={{VER_SHORT}}" alt="监听设置：每个群的范围和处理方式" loading="lazy"></div><figcaption><b>监听设置</b>。每个群显示所属项目、范围和处理方式（半自动、自动回复等）。</figcaption></figure>
+    <figure><div class="shot"><img src="assets/settings-dm.jpg?v={{VER_SHORT}}" alt="监听设置：私聊" loading="lazy"></div><figcaption><b>私聊</b>。不监听 / 只监听指定的人 / 全部，处理方式只有「只提醒」或「写草稿」。</figcaption></figure>
+    <figure><div class="shot"><img src="assets/wiz-skip-project.jpg?v={{VER_SHORT}}" alt="职能岗位：向导跳过选项目" loading="lazy"></div><figcaption><b>职能岗位</b>。只选行政等职能岗位时，向导跳过「选项目」，群归「个人」。</figcaption></figure>
   </div>
 </section>
 
@@ -83,7 +120,7 @@
   <div class="guide-layout">
     <div>
       <div class="step-card" id="s1"><div class="step-heading"><span class="no">01</span><h3>下载部署文档，直接开始</h3></div>
-        <ul class="pts"><li>把文档拖给你的 AI 助手，发「开始」；AI 先看你是不是已经装过：没装过就照文档写好程序，装过就只替换程序文件</li><li>以后升级不用再拖文档：提醒群收到新版本通知，回「<b>升级</b>」就行</li></ul>
+        <ul class="pts"><li>把文档拖给你的 AI 助手，发「开始」；AI 先看你是不是已经装过：没装过就照文档写好程序，装过就只替换程序文件</li><li>以后升级不用再拖文档：提醒群收到新版本通知，回「<b>升级</b>」就行</li><li>在哪个文件夹打开 AI 助手都行：程序固定装到 <code>~/qa-agent</code>（Windows <code>C:\qa-agent</code>），配置在 <code>~/.qa-agent</code>（Windows <code>%USERPROFILE%\.qa-agent</code>）；别自己挪到桌面 / 文稿 / 下载，系统隐私保护会让后台读不到</li></ul>
         <div class="hero-actions" style="margin-top:14px"><a class="button primary" href="files/doc0.md" download="{{DOC0}}">下载部署文档</a><button class="button ghost" data-copy-doc>复制部署文档</button><a class="button ghost" href="view.html?f=doc0.md&n={{DOC0}}">在线看全文</a></div></div>
       <div class="step-card" id="s2"><div class="step-heading"><span class="no">02</span><h3>把文档交给 AI，发「开始」</h3></div>
         <ul class="pts"><li>AI 检查环境、写好程序和最小配置、启动后台，浏览器自动打开操作台的<b>安装向导</b></li></ul>
@@ -128,13 +165,20 @@
 </section>
 
 <section class="block" id="upgrade">
-  <div class="section-heading"><div class="section-kicker">已经装过</div><h2>升级到 {{VER_SHORT}}</h2><p>升级不会覆盖你已有的规则：新规则和你的设置有冲突时，AI 助手会一条条问你。</p></div>
+  <div class="section-heading"><div class="section-kicker">已经装过</div><h2>从 3.5 升级到 {{VER_SHORT}}</h2><p>走原来的升级入口，不用重装，不用重配，什么都不会删。</p></div>
   <div class="step-card" style="margin-top:24px">
     <div class="step-heading"><span class="no">①</span><h3>提醒群收到新版本通知后，回</h3></div>
     <div class="cmd"><code>升级</code><button class="copy-button" data-copy="升级">复制</button></div>
-    <ul class="pts"><li>助手下载升级包，校验通过后替换程序、重启，并在提醒群回执新版本</li><li>配置、记忆、草稿和个人规则保留；不回复就不升级</li></ul>
-    <div class="callout">回「升级」用不了时（3.1 之前的老版本、升级地址失效）：把最新部署文档拖给 AI 发「升级」，AI 按文档「覆盖升级」备份配置和记忆、只替换程序文件，<b>不重走初始化</b>，再运行 check、打开操作台确认。Linux 已装用户先在 systemd 服务里加 <code>KillMode=process</code>，否则回「升级」不生效。</div>
+    <ul class="pts"><li>助手下载升级包，校验通过后替换程序、重启，并在提醒群回执新版本；不回复就不升级</li><li>升级包带上 4.0 新增的模块和内置岗位包，3.5 的升级程序直接就能升；你改过的内置岗位包不覆盖，新版另存为 <code>.new</code></li><li>钉钉 CLI 低于 v1.0.71 时，助手启动会自动升级一次；没升上去会在提醒群告诉你原因</li></ul>
   </div>
+  <div class="feature-grid">
+    <div class="feature"><h3>配置自动迁移</h3><p>第一次启动 4.0 时，助手把 3.5 的配置迁成一个「默认项目」：<b>文件不搬、旧字段不删</b>，原有的群、规则、记忆、草稿、值守联动全部保留，行为不变。</p></div>
+    <div class="feature"><h3>迁移前自动备份</h3><p>原配置备份为 <code>config.json.bak-before-4.0</code>，在配置目录里（Windows <code>%USERPROFILE%\.qa-agent\</code>，macOS / Linux <code>~/.qa-agent/</code>），只有你能读，想退回时可以用它。</p></div>
+    <div class="feature"><h3>不用重做任何设置</h3><p>群、提醒群、机器人都沿用。新功能（多项目、每群处理方式、私聊）按需在操作台里打开；没打开就和 3.5 一样。</p></div>
+    <div class="feature"><h3>有新提示条也不用慌</h3><p>操作台顶部可能出现「还有 N 项没设置」，那是新功能的可选设置，不影响现有监听，想配时点「安装向导」。</p></div>
+  </div>
+  <div class="shots2" style="grid-template-columns:minmax(0,640px)"><figure><div class="shot"><img src="assets/upgrade-addonly.jpg?v={{VER_SHORT}}" alt="3.5 升级后再打开安装向导" loading="lazy"></div><figcaption><b>3.5 升级后</b>。已设置的内容锁定，向导里只能继续添加岗位、项目和群；已有的群和待办原样保留。</figcaption></figure></div>
+  <div class="callout">回「升级」用不了时（3.1 之前的老版本、升级地址失效）：把最新部署文档拖给 AI 发「升级」，AI 按文档「覆盖升级」备份配置和记忆、只替换程序文件，<b>不重走初始化、不丢记忆</b>，再运行 check、打开操作台确认。Linux 已装用户先在 systemd 服务里加 <code>KillMode=process</code>，否则回「升级」不生效。</div>
 </section>
 
 <section class="block" id="files">

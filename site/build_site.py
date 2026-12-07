@@ -17,7 +17,8 @@ DOCS = [("分享-可直接部署并运行AI监控钉钉群并自动处理.md", "
 shutil.rmtree(os.path.join(OUT, "files"), ignore_errors=True)   # 只留最新版本的文件，旧的下载链接一起清掉
 os.makedirs(os.path.join(OUT, "files"), exist_ok=True); os.makedirs(os.path.join(OUT, "assets"), exist_ok=True)
 shutil.copy(os.path.join(HERE, "assets", "marked.min.js"), os.path.join(OUT, "assets"))
-for _img in ("console.jpg", "console-panel.jpg"):   # 操作台截图（v3.2，演示数据，人名都是虚构的）
+SHOTS = ("console.jpg", "console-panel.jpg", "wiz-roles.jpg", "wiz-groups.jpg", "settings-groups.jpg", "settings-dm.jpg", "wiz-skip-project.jpg", "upgrade-addonly.jpg")
+for _img in SHOTS:   # 操作台 / 向导截图（演示数据，人名都是虚构的）
     shutil.copy(os.path.join(HERE, "assets", _img), os.path.join(OUT, "assets"))
 ver = re.search(r'VERSION = "([^"]+)"', open(os.path.join(REPO, "agent.py"), encoding="utf-8").read()).group(1)
 rows = []
@@ -56,7 +57,7 @@ for k, v in {"{{VER}}": html.escape(ver), "{{VER_SHORT}}": html.escape(ver.split
 import hashlib   # 静态文件按内容取短哈希当 ?v=，内容一变浏览器就重新取（11-19：版本号不变时用户看到的是旧缓存）
 def _h(name):
     return hashlib.md5(open(os.path.join(OUT, "assets", name), "rb").read()).hexdigest()[:8]
-for _n in ("guide.css", "console.jpg", "console-panel.jpg"):
+for _n in ("guide.css",) + SHOTS:
     page = re.sub(r"assets/" + re.escape(_n) + r"\?v=[^\"']*", f"assets/{_n}?v={_h(_n)}", page)
 open(os.path.join(OUT, "index.html"), "w", encoding="utf-8").write(page)
 # 使用帮助页：操作台顶栏「帮助」打开它（console.py 的 HELP_URL）。超时时长、监听时段取 agent.py 的默认值，改了默认值帮助页跟着变。

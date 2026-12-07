@@ -5653,7 +5653,8 @@ def purge_now():
     return n
 
 
-DWS_MIN = "v1.0.71"   # 12-04 本人：装 / 升 4.0 时同步把 dws 升到最新；低于它 check 判失败、启动时提醒升级（不替本人执行 dws upgrade）
+DWS_MIN = "v1.0.71"   # 12-04 本人：4.0 低于它就直接升级——启动时（开始监听之前）和 check 都先自动 dws upgrade -y 一次，没升上去再提醒
+DWS_UPGRADE_TIMEOUT = 300
 
 
 def _dws_ver_tuple(text):
@@ -5666,36 +5667,91 @@ def _dws_ver_tuple(text):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def dws_too_old():
-    """钉钉 CLI 是否低于 DWS_MIN：返回提示文字（太旧）或空串（够新、查不到版本、解析不出都不算失败）。"""
+def _dws_ver():
+    """当前 dws 版本元组；没装、命令失败、解析不出都返回 None。"""
     try:
         r = run([DWS, "--version"], timeout=30)
-        cur = _dws_ver_tuple(r.stdout or "") if not r.returncode else None
+        return _dws_ver_tuple(r.stdout or "") if not r.returncode else None
     except Exception:
-        cur = None
-    if not cur or cur >= tuple(int(x) for x in DWS_MIN.lstrip("v").split(".")):
-        return ""
-    return f"钉钉 CLI 版本太旧（当前 v{'.'.join(map(str, cur))}，至少 {DWS_MIN}）：运行 dws upgrade -y 后重启助手"
+        return None
 
 
-def dws_version_check():
-    """每天第一次启动时查一次钉钉 CLI 有没有新版本，有就在提醒群说一声（v2.7：11-18 钉钉发消息故障，旧版 CLI 和服务端对不上时症状一样，早知道早升级）。
-    低于最低版本 DWS_MIN 时改发「版本太旧」（同一个每天一次的标记）。"""
-    mark = os.path.join(HOME, "logs", f"dws-version-{dt.date.today()}.checked")
-    if os.path.exists(mark):
-        return
-    open(mark, "w").close()
-    old = dws_too_old()
-    if old:
-        notify("⚠️ 钉钉 CLI 版本太旧", old + "。")
-        log("钉钉 CLI 版本检查", "低于最低版本", DWS_MIN)
-        return
+def _vstr(t):
+    return "v" + ".".join(map(str, t))
+
+
+def _dws_below_min(cur):
+    return bool(cur) and cur < tuple(int(x) for x in DWS_MIN.lstrip("v").split("."))
+
+
+def _dws_old_text(cur):
+    return f"钉钉 CLI 版本太旧（当前 {_vstr(cur)}，至少 {DWS_MIN}）：运行 dws upgrade -y 后重启助手"
+
+
+def dws_too_old():
+    """钉钉 CLI 是否低于 DWS_MIN：返回提示文字（太旧）或空串（够新、查不到版本、解析不出都不算失败）。"""
+    cur = _dws_ver()
+    return _dws_old_text(cur) if _dws_below_min(cur) else ""
+
+
+def dws_auto_upgrade():
+    """低于 DWS_MIN 就执行一次 dws upgrade -y（最多 5 分钟），完了重新取版本并刷新 DWS_ID 缓存（12-04 本人：4.0 低于 1071 就直接升级）。
+    返回 None（不用升：够新 / 没装 / 版本解析不出），或 (升级前版本, 升级后版本元组或 None, 失败原因；成功时为空串)。
+    失败原因取 dws 输出前 200 字（Windows 包管理器装的会给出手动命令，原样带上），密钥打码；日志只记版本和退出码。"""
+    cur = _dws_ver()
+    if not _dws_below_min(cur):
+        return None
+    log("钉钉 CLI 低于最低版本，自动升级", _vstr(cur), "至少", DWS_MIN)
+    r = run([DWS, "upgrade", "-y"], timeout=DWS_UPGRADE_TIMEOUT)
+    new = _dws_ver()
+    DWS_ID.update(path=_dws_path(), version=_vstr(new) if new else "版本未知")   # 刷新缓存：报错里带的是升级后的版本
+    if r.returncode == 0 and new and not _dws_below_min(new):
+        log("钉钉 CLI 自动升级成功", _vstr(cur), "→", _vstr(new))
+        return cur, new, ""
+    out = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", (r.stdout or "") + "\n" + (r.stderr or ""))
+    out = "\n".join(x.rstrip() for x in out.splitlines() if x.strip())
+    if r.returncode == 124:
+        why = f"升级超过 {DWS_UPGRADE_TIMEOUT // 60} 分钟没完成"
+    elif r.returncode == 0:                                                # 命令说成功了，版本却没够：带上版本和输出
+        why = (f"升级后版本仍是 {_vstr(new)}" if new else "升级后取不到版本") + ("：" + mask_secrets(out)[:200] if out else "")
+    elif out:
+        why = mask_secrets(out)[:200]
+    else:
+        why = f"dws upgrade 退出码 {r.returncode}"
+    log("钉钉 CLI 自动升级没成功", "退出码", r.returncode, "升级后", _vstr(new) if new else "版本未知")
+    return cur, new, why
+
+
+def _dws_news():
     up = run([DWS, "upgrade", "--check"], timeout=90)
     out = (up.stdout or "") + (up.stderr or "")
     if re.search(r"新版本可用|→", out) and "已是最新" not in out:
         line = next((x.strip() for x in out.splitlines() if "→" in x), "")
         notify("⬆️ 钉钉 CLI 有新版本", f"{line}\n消息发不出去、监听异常时先升级：在电脑上运行 dws upgrade -y，然后重启助手。没问题可以先不升。")
     log("钉钉 CLI 版本检查", "有新版本" if "→" in out else "已是最新或查不到")
+
+
+def dws_version_check(background=False):
+    """每天第一次启动时查一次钉钉 CLI（v2.7：11-18 钉钉发消息故障，旧版 CLI 和服务端对不上时症状一样，早知道早升级）。
+    低于最低版本 DWS_MIN：直接自动 dws upgrade -y，升上去了提醒群说一声；没升上去发「版本太旧」并附原因（同一个每天一次的标记，失败也不反复试）。
+    够新再查有没有更新的版本，有就提醒（background=True 时这一步放到后台线程，不耽误启动）。
+    启动时在开始任何监听之前同步调用：12-04 升级 dws 时监听报「找不到 dws」。"""
+    mark = os.path.join(HOME, "logs", f"dws-version-{dt.date.today()}.checked")
+    if os.path.exists(mark):
+        return
+    open(mark, "w").close()
+    res = dws_auto_upgrade()
+    if res:
+        cur, new, why = res
+        if not why:
+            notify("✅ 钉钉 CLI 已自动升级", f"钉钉 CLI 已自动从 {_vstr(cur)} 升级到 {_vstr(new)}。")
+        else:
+            notify("⚠️ 钉钉 CLI 版本太旧", _dws_old_text(new or cur) + "。\n自动升级没成功：" + why)
+        return
+    if background:
+        threading.Thread(target=_dws_news, daemon=True).start()
+    else:
+        _dws_news()
 
 
 PY = "python" if os.name == "nt" else "python3"   # 给人看的命令提示：macOS / Linux 用 python3
@@ -5722,9 +5778,11 @@ def check():
         out = (r.stdout or "") + (r.stderr or "")
         ok = r.returncode == 0 and bool(re.search(r'"authenticated"\s*:\s*true', out))
         print("[通过] dws 已登录" if ok else "[失败] dws 未登录：在终端运行 dws auth login，按提示用钉钉扫码登录后再试")
-        old = dws_too_old()
-        if old:
-            print("[失败] " + old)
+        res = dws_auto_upgrade()                                           # 低于最低版本先自动升级一次再判定（12-04）
+        if res and not res[2]:
+            print(f"[通过] 钉钉 CLI 已自动升级到 {_vstr(res[1])}（原来 {_vstr(res[0])}）")
+        elif res:
+            print(f"[失败] 自动升级没成功：{report_text(res[2], 200)}，请手动运行 dws upgrade -y")
     for name, args in (("git", [GIT, "--version"]), ("node", [NODE, "--version"])):
         r = run(args, timeout=60)
         print(("[通过] " if r.returncode == 0 else "[失败] ") + name)
@@ -5827,6 +5885,10 @@ def main():
     if OLD_RUNTIME:
         notify("⚠️ 升级没有完整完成", "升级程序（package_runtime.py）还是旧版，新加的文件没有放好，助手先按现有文件运行。\n"
                "请把 package_runtime.py 也换成新版：把最新的部署文档交给 AI 按『覆盖升级』处理，或在提醒群回「升级」。", force=True)
+    try:
+        dws_version_check(background=True)                                 # 钉钉 CLI 低于最低版本就自动升级：放在开始任何监听、收发消息之前
+    except Exception as ex:
+        log("钉钉 CLI 版本检查出错", repr(ex)[:200])
     recover_owner_commands()
     merge_restore()
     for f in glob.glob(os.path.join(HOME, "logs", "cards.json*")):         # 12-04 前本人身份卡片的记录，已不用
@@ -5869,7 +5931,6 @@ def main():
     status_event("已上岗" if in_window() else "等待监听时段", f"正在连接 {len(LISTENER_SPECS)} 路监听" if in_window() else status_snapshot(), announce=True)
     start_console()
     threading.Thread(target=dws_identity, daemon=True).start()            # 当前用的 dws 路径和版本，启动查一次，报错时带上
-    threading.Thread(target=dws_version_check, daemon=True).start()
     threading.Thread(target=reminder_loop, daemon=True).start()
     start_thread("补读", backfill_loop)
     threading.Thread(target=self_update_check, daemon=True).start()

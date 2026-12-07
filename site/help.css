@@ -56,8 +56,8 @@
 .tbl td:first-child{white-space:nowrap}
 .tbl code{white-space:nowrap}
 .tbl .grp td{background:var(--surface-soft);font-weight:650;font-size:13.5px;color:var(--muted);padding:7px 14px}
-code.cp{cursor:pointer;background:var(--blue-soft);color:var(--blue);border-radius:6px;padding:2px 7px;font-weight:600}
-code.cp:hover{outline:1px solid var(--blue)}
+code.cp,code.cp-s{cursor:pointer;background:var(--blue-soft);color:var(--blue);border-radius:6px;padding:2px 7px;font-weight:600}
+code.cp:hover,code.cp-s:hover{outline:1px solid var(--blue)}
 
 /* 操作台样式示意（和操作台一致的颜色） */
 .mock{background:var(--surface-soft);border:1px solid var(--border);border-radius:14px;padding:16px;margin:16px 0;overflow-x:auto}

@@ -21,8 +21,9 @@
   <a class="sub" href="#tools">搜索和其他功能</a>
   <a href="#terms">3 名词解释</a>
   <a href="#commands">4 提醒群指令</a>
-  <a href="#cards">5 机器人卡片怎么看</a>
-  <a href="#faq">6 常见问题</a>
+  <a href="#session">5 在任意会话里处理</a>
+  <a href="#cards">6 机器人卡片怎么看</a>
+  <a href="#faq">7 常见问题</a>
 </nav>
 
 <main class="help-main">
@@ -125,7 +126,7 @@
     <tr><td><b>草稿</b></td><td>AI 写好、还没发出的回复。只有你确认后才会以你的身份发到原会话。</td></tr>
     <tr><td><b>暂存</b></td><td>把草稿存着先不发；之后可以再改、再发或不发。</td></tr>
     <tr><td><b>已处理</b></td><td>这件事结束了：已发送、不发、不归我、手动已处理，或者你在原会话亲自回复了（引用那条消息，或回复里写了同一个单号）。</td></tr>
-    <tr><td><b>超时</b></td><td>超过 <b>{{REMIND}}</b> 还没处理（默认值，配置项 <code>remind_after_minutes</code>）。卡片变成大红色，提醒群机器人会合并再提醒一次（卡片上每件带「#编号 发送 / 不发」按钮，点了就以你的名义在提醒群发出这句指令；要改字回「#编号 改成：…」），之后每隔同样时间再提醒。提醒群发「提醒间隔 3小时」可以改，「提醒间隔 关」不再重复提醒。</td></tr>
+    <tr><td><b>超时</b></td><td>超过 <b>{{REMIND}}</b> 还没处理（默认值，配置项 <code>remind_after_minutes</code>）。卡片变成大红色，提醒群机器人发一张<b>按钮卡片</b>并 @ 你：每件写着编号、群、谁说的和草稿，带「发送 / 不发 / 已处理」按钮。点按钮 = 以你的名义在提醒群发出这句指令（比如「#编号 发送」），和你手打一样；要改字就回「#编号 改成：…」。之后每隔同样时间再提醒；提醒群发「提醒间隔 3小时」可以改，「提醒间隔 关」不再重复提醒。手机上别把提醒群设成免打扰，不然收不到推送。</td></tr>
     <tr><td><b>编号</b></td><td>每件事的代号，格式是 <code>#日期-序号</code>，比如 <code>#1125-3</code> 是 11 月 25 日第 3 件。同一条消息永远是同一个编号。以前的五位编号（如 <code>#A3F9k</code>）照样能用。</td></tr>
     <tr><td><b>只看的群</b></td><td>助手照常监听、提醒你，但<b>不会往这个群发草稿</b>，需要你在钉钉里自己回。提醒群发「群名 只看」设置，「群名 可发草稿」恢复。</td></tr>
     <tr><td><b>提醒群</b></td><td>只有你和提醒机器人的钉钉群。所有提醒、草稿、汇报都发在这里，你在这里说的指令助手会执行。手机上别把它设成免打扰，以免错过提醒。</td></tr>
@@ -167,8 +168,39 @@
   <div class="callout warn"><span class="ic">⚠️</span><p>助手只听<b>你本人</b>在提醒群里说的话；别人发的、或值守程序用你身份代发的，不会当成指令执行。所有发送类指令都只发一次，操作台和提醒群同时点也不会重复发。</p></div>
 </section>
 
+<section id="session">
+  <h2><span class="num">5</span>在任意会话里处理（Claude Code / Codex / Orca）</h2>
+  <p>不用切到钉钉或操作台：在你平时写代码的 AI 会话里，直接说一句就能看待办、发草稿。</p>
+  <h3>先确认能用</h3>
+  <ul>
+    <li>助手已经装好，并且<b>正在运行</b>。没在运行时，会话里会提示「群消息助手没有在运行，请先启动」。</li>
+    <li>安装和升级时，助手已<b>自动登记</b>到本机的 Claude Code 和 Codex。Orca 里开的 Claude Code / Codex 也一样能用。</li>
+    <li>没登记上（比如后来才装的 Claude Code / Codex）：在电脑上运行 <code class="cp-s">python3 ~/qa-agent/agent.py session-setup</code>（Windows：<code>python C:\qa-agent\agent.py session-setup</code>）。不想用了，在后面加 <code>--remove</code>。</li>
+  </ul>
+  <h3>怎么说</h3>
+  <p>在任意文件夹打开会话，直接说（编号换成你看到的）：</p>
+  <table class="tbl">
+    <tr><th>你说</th><th>它做</th></tr>
+    <tr><td><code class="cp-s">看看群消息助手有什么要处理的</code></td><td>列出待处理的事和草稿：编号、项目、群、谁说的、原话、草稿全文。</td></tr>
+    <tr><td><code class="cp-s">#1204-3 发吧</code></td><td>按草稿原样发出。</td></tr>
+    <tr><td><code class="cp-s">#1204-3 改成：… 再发</code></td><td>按你改的内容发出。</td></tr>
+    <tr><td><code class="cp-s">#1204-3 不发</code></td><td>草稿作废，什么都不发。说「#1204-3 我已经处理了」就记为已手动处理。</td></tr>
+    <tr><td><code class="cp-s">#1204-3 问问 AI：依据是什么</code></td><td>交给 AI 去问，答案出现在操作台卡片和提醒群；不发消息。</td></tr>
+  </table>
+  <h3>绑定项目文件夹</h3>
+  <ol>
+    <li>在项目的代码目录里打开会话，说「<b>把这个文件夹绑定到 XX 项目</b>」。</li>
+    <li>之后在这个文件夹（包括子文件夹）里打开会话，就只看 XX 项目的事。</li>
+    <li>在上层目录打开、下面有几个项目时，它不猜，按项目列出全部。</li>
+    <li>这个文件夹已经绑了别的项目：会先问你，你同意才改绑。</li>
+  </ol>
+  <p>也可以在操作台「监听设置 → 项目」里加、删绑定的文件夹。</p>
+  <div class="callout ok"><span class="ic">🛡</span><p><b>只有你明确说「发」才会发。</b>发之前会核对草稿版本：你看过之后草稿又变了（比如问 AI 重写了），会拒绝发送并给你最新的一版，看过再说发。同一件事在钉钉、操作台、会话里处理只算一次，不会重复发；「只看」的群不能从会话里发，请在钉钉里回。</p></div>
+  <div class="callout"><span class="ic">💡</span><p>Codex 非交互模式（<code>codex exec</code>，且 <code>approval_policy=never</code>）下，工具调用默认要批准、批不了就不执行；平时在交互会话里用不受影响，调用时照常问你。</p></div>
+</section>
+
 <section id="cards">
-  <h2><span class="num">5</span>机器人卡片怎么看</h2>
+  <h2><span class="num">6</span>机器人卡片怎么看</h2>
   <p>提醒机器人发来的每张卡片都是同一个格式，从上往下读：</p>
   <div class="botcard">
     <div class="t">📝 #1125-3 草稿待你确认</div>
@@ -188,14 +220,14 @@
 </section>
 
 <section id="faq" class="qa">
-  <h2><span class="num">6</span>常见问题</h2>
+  <h2><span class="num">7</span>常见问题</h2>
   <details><summary>群里有人找我，但没收到提醒</summary><div class="ans"><ol>
     <li>看操作台顶部：是不是「值守时间外」「没在监听」或「部分监听断开」。时段外的消息会在恢复后补读。</li>
     <li>在「⚙️ 监听设置」里看这个群有没有被加进来、是不是暂停了。</li>
     <li>助手只处理 @ 你、提到你设的关键词、来自你关注的同事、或写了监听说明的群里的消息；别人之间的对话不会打扰你。</li>
     <li>在电脑上运行 <code>agent.py check</code> 自检，提醒群会收到「助手自检」。</li>
   </ol></div></details>
-  <details><summary>点了发送，提醒群说「钉钉消息没发出去」</summary><div class="ans"><p>没发出去的回复已经存成草稿，不会丢。先在电脑上运行 <code>dws doctor</code>，提示有新版本就运行 <code>dws upgrade -y</code>；同事也都发不出去时，是钉钉那边的问题，等恢复后再回「#编号 可以发送」。要紧的先在钉钉里手动发，再标「已手动处理」。</p></div></details>
+  <details><summary>点了发送，提醒群说「钉钉消息没发出去」</summary><div class="ans"><p>没发出去的回复已经存成草稿，不会丢。先在电脑上运行 <code>dws doctor</code>，提示有新版本就运行 <code>dws upgrade -y</code>（助手启动时发现钉钉 CLI 低于 v1.0.71 会自动升级一次）；同事也都发不出去时，是钉钉那边的问题，等恢复后再回「#编号 可以发送」。要紧的先在钉钉里手动发，再标「已手动处理」。</p></div></details>
   <details><summary>提醒群说「判断用的 AI 换成了备用」或「AI 判断超时或失败」</summary><div class="ans"><p>你设的 AI 这次没给出结果（没装好、没登录、额度用完或卡住），助手会自动改用本机装着的另一个 AI，当天只提醒一次。所有 AI 都没结果时，这件事会留在操作台等你自己判断。经常出现的话，在终端里试一下原来那个 AI 能不能正常用。</p></div></details>
   <details><summary>怎么升级</summary><div class="ans"><p>提醒群收到「有新版本」的通知后，回「<b>升级</b>」。助手会下载、校验、替换程序并重启，然后回执新版本号；配置、记忆、草稿和你自己的规则都保留。不回复就不会升级。</p></div></details>
   <details><summary>怎么暂停某个群</summary><div class="ans"><ul>
@@ -223,7 +255,7 @@
   // 点指令复制（内网是 http，用选区复制兜底）
   var toast=document.getElementById('toast');
   function copy(s){(navigator.clipboard&&window.isSecureContext?navigator.clipboard.writeText(s):Promise.reject()).catch(function(){var a=document.createElement('textarea');a.value=s;document.body.appendChild(a);a.select();try{document.execCommand('copy')}catch(e){}a.remove()}).finally(function(){toast.textContent='已复制：'+s;toast.classList.add('on');setTimeout(function(){toast.classList.remove('on')},1400)})}
-  document.querySelectorAll('code.cp').forEach(function(c){c.title='点一下复制';c.onclick=function(){copy(c.textContent)}});
+  document.querySelectorAll('code.cp, code.cp-s').forEach(function(c){c.title='点一下复制';c.onclick=function(){copy(c.textContent)}});
 })();
 </script>
 </body></html>

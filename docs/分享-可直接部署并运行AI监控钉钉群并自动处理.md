@@ -4,7 +4,7 @@
 >
 > 作者：梦无矶　版本：v4.0 2026-12-02（本机操作台、本人确认后发送、断线自动恢复）　适用：Windows / macOS / Linux。
 >
-> **已经装过**：收到新版本时在提醒群回「升级」即可（程序内升级：助手自己下载、校验、替换程序、重启；升级后若提示钉钉 CLI 版本太旧，运行 `dws upgrade -y`）；回「升级」用不了时（3.1 之前的老版本、升级地址失效、升级报错），把最新的本文件拖给 AI 助手发「升级」，AI 按「覆盖升级」只替换程序文件。配置、记忆、草稿、工作手册、角色职责库、留痕和日志都保留；新规则与个人设置冲突时，AI 必须逐条请本人决定。
+> **已经装过**：收到新版本时在提醒群回「升级」即可（程序内升级：助手自己下载、校验、替换程序、重启；助手启动时发现钉钉 CLI 低于 v1.0.71 会自动升级，提示没升上去再手动运行 `dws upgrade -y`）；回「升级」用不了时（3.1 之前的老版本、升级地址失效、升级报错），把最新的本文件拖给 AI 助手发「升级」，AI 按「覆盖升级」只替换程序文件。配置、记忆、草稿、工作手册、角色职责库、留痕和日志都保留；新规则与个人设置冲突时，AI 必须逐条请本人决定。
 
 ---
 
@@ -80,18 +80,18 @@
 2. **停后台**：Windows `Stop-ScheduledTask -TaskName "QA-群消息助手"`；macOS `launchctl bootout gui/$(id -u)/com.group-assistant.agent`；Linux `systemctl --user stop group-assistant.service`；手动启动的就结束那个进程。确认 `logs\agent.pid` 里的进程已经不在了再往下走；**`agent.pid` 不存在也算已停止**。Windows：`if (Test-Path C:\qa-agent\logs\agent.pid) { Get-Process -Id (Get-Content C:\qa-agent\logs\agent.pid) -ErrorAction SilentlyContinue }` 没有输出就是已停止；macOS / Linux：`[ -f ~/qa-agent/logs/agent.pid ] && ps -p "$(cat ~/qa-agent/logs/agent.pid)" || echo 已停止`。
 3. **只替换程序文件**：不要手抄。用第 3 步 3.3 的抽取脚本从本文件按标题把程序文件写进安装目录（顺序固定：`package_runtime.py` 最先、`agent.py` 最后），写完逐个 `python3 -m py_compile <文件>`（Windows 用 `python`）没有报错才往下走。脚本只写程序文件：`agent.py`、`bootstrap_memory.py`、`console.py`、`package_runtime.py`、`projects.py`、`package_tools.py`、`session_tool.py`；`packages\` 下已有的文件一个不动（没有的才写），内置岗位包要不要更新由程序自己判断（以后在提醒群回「升级」时，它按历史版本区分本人改没改过）。`工作手册模板.md` 可以按第四节重写（它只是参考模板）。
 4. **不重走初始化**：不重新确认身份、岗位、群、提醒群、机器人，不跑 `setup-notify`、`bootstrap_memory.py`，不改 `config.json`；**绝不把 `memory\*.draft.md` 改名覆盖已有的记忆文件**，不覆盖 `工作手册.md`、`角色职责库.json`、`memory\` 里任何文件。新版本的规则和本人手册不一致时，逐条念给本人，本人同意的才改。
-5. **升级钉钉 CLI**：直接运行 `dws upgrade -y`（Windows 用包管理器装的按它提示的命令升级；升级失败就停下告诉使用者）。
+5. **升级钉钉 CLI**：直接运行 `dws upgrade -y`（Windows 用包管理器装的按它提示的命令升级；升级失败就停下告诉使用者）；助手启动时发现低于 v1.0.71 也会自动升级。
 6. **启动**：Windows `Start-ScheduledTask -TaskName "QA-群消息助手"`；macOS `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.group-assistant.agent.plist`；Linux 先按 3.4 C 核对 unit 里有 `KillMode=process`（没有就补上，`systemctl --user daemon-reload`），再 `systemctl --user start group-assistant.service`。没配自启的直接后台运行 `agent.py`。
 7. **检查**：先确认真的升上去了：看安装目录 `logs\<今天日期>.log` 最后出现的「启动 v4.0 <日期>」这一行，或操作台底部显示的版本，和本文件开头的版本一致才算升级成功（只跑 `check` 不能说明换上了新程序）。再运行 `python C:\qa-agent\agent.py check`，逐项念给使用者；再打开操作台（后台启动后会自动打开；没打开就点提醒群「打开操作台」里的链接），确认待办、草稿都还在。3.5 及更早的配置第一次启动时会自动迁成「默认项目」，原配置另存为 `config.json.bak-before-4.0`（早期 4.0 留下的 `config.json.bak-3.5` 同样是升级前的原配置）。
 8. 告诉使用者升级到了哪个版本、备份放在哪；确认没问题后备份可以自己删。
 
-**以后收到新版本怎么升**：提醒群收到「群消息助手有新版本」时，在提醒群回「升级」（推荐：下载、校验、替换、重启都由助手完成，配置和记忆不动；升级后若提示钉钉 CLI 版本太旧，运行 `dws upgrade -y`）；回「升级」用不了时，再把最新的本文件拖给 AI 助手发「升级」，AI 按上面的覆盖升级做。
+**以后收到新版本怎么升**：提醒群收到「群消息助手有新版本」时，在提醒群回「升级」（推荐：下载、校验、替换、重启都由助手完成，配置和记忆不动；助手启动时发现钉钉 CLI 低于 v1.0.71 会自动升级，提示没升上去再手动运行 `dws upgrade -y`）；回「升级」用不了时，再把最新的本文件拖给 AI 助手发「升级」，AI 按上面的覆盖升级做。
 
 **已经装过的 Linux 用户先改一处**：老版本的 `group-assistant.service` 没有 `KillMode=process`，提醒群回「升级」时，替换程序的辅助进程会随旧后台一起被 systemd 结束，升级不会生效。按 3.4 C 在 `[Service]` 里加一行 `KillMode=process`，`systemctl --user daemon-reload` 后再升级。Windows 用户核对计划任务见 3.4 A 末尾「升级前后核对」。
 
 ### 第 1 步　环境检查（AI 助手自己做，不问人）
 
-先判断本机系统（Windows / macOS / Linux），按「平台约定」换算后续命令。依次检查（`dws` 直接运行 `dws upgrade -y` 升到最新，至少 v1.0.71；Windows 用包管理器装的按它提示的命令升级；升级失败就停下告诉使用者）：`python --version`（macOS / Linux 用 `python3 --version`，3.9 及以上）、`node --version`、`git --version`、`dws auth status`；再确认**正在执行部署的这个 AI 工具（就是你自己）有命令行、能在后台跑一次就退出**，并把自己是哪个工具写进 config.json 的 `ai`（Codex `codex exec`、Claude Code `claude -p`、DSH `dsh --profile headless`、WorkBuddy `codebuddy -p`、Qoder `qodercli -p`；Trae 等其他工具按它的 `--help` 找非交互参数，写进 3.1 的 `ai_cmd`）。AI 工具本身的安装、账号、API Key 都是使用者自己的事，不检查、不过问。
+先判断本机系统（Windows / macOS / Linux），按「平台约定」换算后续命令。依次检查（`dws` 直接运行 `dws upgrade -y` 升到最新，至少 v1.0.71；Windows 用包管理器装的按它提示的命令升级；升级失败就停下告诉使用者；助手启动时发现低于 v1.0.71 也会自动升级）：`python --version`（macOS / Linux 用 `python3 --version`，3.9 及以上）、`node --version`、`git --version`、`dws auth status`；再确认**正在执行部署的这个 AI 工具（就是你自己）有命令行、能在后台跑一次就退出**，并把自己是哪个工具写进 config.json 的 `ai`（Codex `codex exec`、Claude Code `claude -p`、DSH `dsh --profile headless`、WorkBuddy `codebuddy -p`、Qoder `qodercli -p`；Trae 等其他工具按它的 `--help` 找非交互参数，写进 3.1 的 `ai_cmd`）。AI 工具本身的安装、账号、API Key 都是使用者自己的事，不检查、不过问。
 
 - 全部正常、`dws auth status` 显示 `"authenticated": true` → 直接进第 2 步。
 - 缺什么就问：
@@ -6016,7 +6016,8 @@ def purge_now():
     return n
 
 
-DWS_MIN = "v1.0.71"   # 12-04 本人：装 / 升 4.0 时同步把 dws 升到最新；低于它 check 判失败、启动时提醒升级（不替本人执行 dws upgrade）
+DWS_MIN = "v1.0.71"   # 12-04 本人：4.0 低于它就直接升级——启动时（开始监听之前）和 check 都先自动 dws upgrade -y 一次，没升上去再提醒
+DWS_UPGRADE_TIMEOUT = 300
 
 
 def _dws_ver_tuple(text):
@@ -6029,36 +6030,91 @@ def _dws_ver_tuple(text):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def dws_too_old():
-    """钉钉 CLI 是否低于 DWS_MIN：返回提示文字（太旧）或空串（够新、查不到版本、解析不出都不算失败）。"""
+def _dws_ver():
+    """当前 dws 版本元组；没装、命令失败、解析不出都返回 None。"""
     try:
         r = run([DWS, "--version"], timeout=30)
-        cur = _dws_ver_tuple(r.stdout or "") if not r.returncode else None
+        return _dws_ver_tuple(r.stdout or "") if not r.returncode else None
     except Exception:
-        cur = None
-    if not cur or cur >= tuple(int(x) for x in DWS_MIN.lstrip("v").split(".")):
-        return ""
-    return f"钉钉 CLI 版本太旧（当前 v{'.'.join(map(str, cur))}，至少 {DWS_MIN}）：运行 dws upgrade -y 后重启助手"
+        return None
 
 
-def dws_version_check():
-    """每天第一次启动时查一次钉钉 CLI 有没有新版本，有就在提醒群说一声（v2.7：11-18 钉钉发消息故障，旧版 CLI 和服务端对不上时症状一样，早知道早升级）。
-    低于最低版本 DWS_MIN 时改发「版本太旧」（同一个每天一次的标记）。"""
-    mark = os.path.join(HOME, "logs", f"dws-version-{dt.date.today()}.checked")
-    if os.path.exists(mark):
-        return
-    open(mark, "w").close()
-    old = dws_too_old()
-    if old:
-        notify("⚠️ 钉钉 CLI 版本太旧", old + "。")
-        log("钉钉 CLI 版本检查", "低于最低版本", DWS_MIN)
-        return
+def _vstr(t):
+    return "v" + ".".join(map(str, t))
+
+
+def _dws_below_min(cur):
+    return bool(cur) and cur < tuple(int(x) for x in DWS_MIN.lstrip("v").split("."))
+
+
+def _dws_old_text(cur):
+    return f"钉钉 CLI 版本太旧（当前 {_vstr(cur)}，至少 {DWS_MIN}）：运行 dws upgrade -y 后重启助手"
+
+
+def dws_too_old():
+    """钉钉 CLI 是否低于 DWS_MIN：返回提示文字（太旧）或空串（够新、查不到版本、解析不出都不算失败）。"""
+    cur = _dws_ver()
+    return _dws_old_text(cur) if _dws_below_min(cur) else ""
+
+
+def dws_auto_upgrade():
+    """低于 DWS_MIN 就执行一次 dws upgrade -y（最多 5 分钟），完了重新取版本并刷新 DWS_ID 缓存（12-04 本人：4.0 低于 1071 就直接升级）。
+    返回 None（不用升：够新 / 没装 / 版本解析不出），或 (升级前版本, 升级后版本元组或 None, 失败原因；成功时为空串)。
+    失败原因取 dws 输出前 200 字（Windows 包管理器装的会给出手动命令，原样带上），密钥打码；日志只记版本和退出码。"""
+    cur = _dws_ver()
+    if not _dws_below_min(cur):
+        return None
+    log("钉钉 CLI 低于最低版本，自动升级", _vstr(cur), "至少", DWS_MIN)
+    r = run([DWS, "upgrade", "-y"], timeout=DWS_UPGRADE_TIMEOUT)
+    new = _dws_ver()
+    DWS_ID.update(path=_dws_path(), version=_vstr(new) if new else "版本未知")   # 刷新缓存：报错里带的是升级后的版本
+    if r.returncode == 0 and new and not _dws_below_min(new):
+        log("钉钉 CLI 自动升级成功", _vstr(cur), "→", _vstr(new))
+        return cur, new, ""
+    out = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", (r.stdout or "") + "\n" + (r.stderr or ""))
+    out = "\n".join(x.rstrip() for x in out.splitlines() if x.strip())
+    if r.returncode == 124:
+        why = f"升级超过 {DWS_UPGRADE_TIMEOUT // 60} 分钟没完成"
+    elif r.returncode == 0:                                                # 命令说成功了，版本却没够：带上版本和输出
+        why = (f"升级后版本仍是 {_vstr(new)}" if new else "升级后取不到版本") + ("：" + mask_secrets(out)[:200] if out else "")
+    elif out:
+        why = mask_secrets(out)[:200]
+    else:
+        why = f"dws upgrade 退出码 {r.returncode}"
+    log("钉钉 CLI 自动升级没成功", "退出码", r.returncode, "升级后", _vstr(new) if new else "版本未知")
+    return cur, new, why
+
+
+def _dws_news():
     up = run([DWS, "upgrade", "--check"], timeout=90)
     out = (up.stdout or "") + (up.stderr or "")
     if re.search(r"新版本可用|→", out) and "已是最新" not in out:
         line = next((x.strip() for x in out.splitlines() if "→" in x), "")
         notify("⬆️ 钉钉 CLI 有新版本", f"{line}\n消息发不出去、监听异常时先升级：在电脑上运行 dws upgrade -y，然后重启助手。没问题可以先不升。")
     log("钉钉 CLI 版本检查", "有新版本" if "→" in out else "已是最新或查不到")
+
+
+def dws_version_check(background=False):
+    """每天第一次启动时查一次钉钉 CLI（v2.7：11-18 钉钉发消息故障，旧版 CLI 和服务端对不上时症状一样，早知道早升级）。
+    低于最低版本 DWS_MIN：直接自动 dws upgrade -y，升上去了提醒群说一声；没升上去发「版本太旧」并附原因（同一个每天一次的标记，失败也不反复试）。
+    够新再查有没有更新的版本，有就提醒（background=True 时这一步放到后台线程，不耽误启动）。
+    启动时在开始任何监听之前同步调用：12-04 升级 dws 时监听报「找不到 dws」。"""
+    mark = os.path.join(HOME, "logs", f"dws-version-{dt.date.today()}.checked")
+    if os.path.exists(mark):
+        return
+    open(mark, "w").close()
+    res = dws_auto_upgrade()
+    if res:
+        cur, new, why = res
+        if not why:
+            notify("✅ 钉钉 CLI 已自动升级", f"钉钉 CLI 已自动从 {_vstr(cur)} 升级到 {_vstr(new)}。")
+        else:
+            notify("⚠️ 钉钉 CLI 版本太旧", _dws_old_text(new or cur) + "。\n自动升级没成功：" + why)
+        return
+    if background:
+        threading.Thread(target=_dws_news, daemon=True).start()
+    else:
+        _dws_news()
 
 
 PY = "python" if os.name == "nt" else "python3"   # 给人看的命令提示：macOS / Linux 用 python3
@@ -6085,9 +6141,11 @@ def check():
         out = (r.stdout or "") + (r.stderr or "")
         ok = r.returncode == 0 and bool(re.search(r'"authenticated"\s*:\s*true', out))
         print("[通过] dws 已登录" if ok else "[失败] dws 未登录：在终端运行 dws auth login，按提示用钉钉扫码登录后再试")
-        old = dws_too_old()
-        if old:
-            print("[失败] " + old)
+        res = dws_auto_upgrade()                                           # 低于最低版本先自动升级一次再判定（12-04）
+        if res and not res[2]:
+            print(f"[通过] 钉钉 CLI 已自动升级到 {_vstr(res[1])}（原来 {_vstr(res[0])}）")
+        elif res:
+            print(f"[失败] 自动升级没成功：{report_text(res[2], 200)}，请手动运行 dws upgrade -y")
     for name, args in (("git", [GIT, "--version"]), ("node", [NODE, "--version"])):
         r = run(args, timeout=60)
         print(("[通过] " if r.returncode == 0 else "[失败] ") + name)
@@ -6190,6 +6248,10 @@ def main():
     if OLD_RUNTIME:
         notify("⚠️ 升级没有完整完成", "升级程序（package_runtime.py）还是旧版，新加的文件没有放好，助手先按现有文件运行。\n"
                "请把 package_runtime.py 也换成新版：把最新的部署文档交给 AI 按『覆盖升级』处理，或在提醒群回「升级」。", force=True)
+    try:
+        dws_version_check(background=True)                                 # 钉钉 CLI 低于最低版本就自动升级：放在开始任何监听、收发消息之前
+    except Exception as ex:
+        log("钉钉 CLI 版本检查出错", repr(ex)[:200])
     recover_owner_commands()
     merge_restore()
     for f in glob.glob(os.path.join(HOME, "logs", "cards.json*")):         # 12-04 前本人身份卡片的记录，已不用
@@ -6232,7 +6294,6 @@ def main():
     status_event("已上岗" if in_window() else "等待监听时段", f"正在连接 {len(LISTENER_SPECS)} 路监听" if in_window() else status_snapshot(), announce=True)
     start_console()
     threading.Thread(target=dws_identity, daemon=True).start()            # 当前用的 dws 路径和版本，启动查一次，报错时带上
-    threading.Thread(target=dws_version_check, daemon=True).start()
     threading.Thread(target=reminder_loop, daemon=True).start()
     start_thread("补读", backfill_loop)
     threading.Thread(target=self_update_check, daemon=True).start()
