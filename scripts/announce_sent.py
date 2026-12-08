@@ -24,10 +24,16 @@ if not name or name == cid:   # 私聊没有群名：取对方名字（11-23 本
     except Exception:
         name = cid
 at = time.strftime("%m-%d %H:%M")
-who = who or (name[3:] if name.startswith("私聊：") else "")
+import re
+what = text[:60]   # 截到 60 字时别把末尾的 <@ID> 截成半截，操作台认不出（12-08）
+_m = re.search(r"<@[^>\s]*$", what)
+if _m:
+    _end = text.find(">", _m.start())
+    what = text[:_end + 1] if _end != -1 else what[:_m.start()]
+who =who or (name[3:] if name.startswith("私聊：") else "")
 rec = {"no": "#auto" + time.strftime("%H%M%S"), "why": "值守已自动回复（" + name + "）", "who": who or name,
-       "what": text[:60], "kind": "auto", "at": at, "done": at, "ts": time.time(), "cid": cid,
-       "event": {}, "reason": "接口自动化范围内的事，按个人授权直接回复", "qa": [], "task_key": "", "related_events": [],
+       "what": what, "kind": "auto", "at": at, "done": at, "ts": time.time(), "cid": cid,
+       "event": {"message_id": quoted} if quoted else {}, "reason": "接口自动化范围内的事，按个人授权直接回复", "qa": [], "task_key": "", "related_events": [],
        "reply": {"content": text}}
 with open(os.path.expanduser("~/qa-agent/logs/closed.jsonl"), "a", encoding="utf-8") as f:
     f.write(json.dumps(rec, ensure_ascii=False) + "\n")

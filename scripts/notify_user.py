@@ -1,7 +1,8 @@
 """通过「AI测试平台调试通知群」的自定义机器人（加签）给用户发提醒。只发需要用户拍板 / 只有用户能做的事。
 
 凭据：~/.config/dingtalk/aitest-webhook.json {"webhook": ..., "secret": "SEC..."}（本机，不进仓库、不发群）。
-用法：python3 -I notify_user.py "<标题>" "<正文（markdown）>"   （默认 @ 用户本人：要他拍板的事必须 @，用户 11-17 要求）
+用法：python3 -I notify_user.py "<标题>" "<正文（markdown）>" [--btn "按钮文字=点了发出的话" ...]
+（12-08 本人：要他选的事发成按钮卡片，点一下就以本人名义在调试群发出那句话）   （默认 @ 用户本人：要他拍板的事必须 @，用户 11-17 要求）
 """
 import base64
 import hashlib
@@ -55,7 +56,7 @@ def mirror(title, text, delivered):
                                       "time": time.strftime("%Y-%m-%dT%H:%M:%S")})
 
 
-def send(title, text, at_me=True):
+def send(title, text, at_me=True, buttons=None):
     cfg = json.load(open(os.path.expanduser("~/.config/dingtalk/aitest-webhook.json")))
     me = cfg.get("my_user_id") if at_me else None
     ts = str(int(time.time() * 1000))
@@ -63,6 +64,10 @@ def send(title, text, at_me=True):
     url = f"{cfg['webhook']}&timestamp={ts}&sign={urllib.parse.quote_plus(sign)}"
     body = {"msgtype": "markdown", "markdown": {"title": title, "text": f"### {title}\n\n{format_text(text)}" + (f"\n\n---\n\n@{me}" if me else "")},
             "at": {"isAtAll": False, "atUserIds": [me] if me else []}}
+    if buttons:   # actionCard：按钮是 dtmd://dingtalkclient/sendMessage 链接，点了以本人名义在本群发出这句话（和群消息助手同一做法）
+        body = {"msgtype": "actionCard", "actionCard": {"title": title, "text": body["markdown"]["text"], "btnOrientation": "0",
+                "btns": [{"title": b, "actionURL": "dtmd://dingtalkclient/sendMessage?content=" + urllib.parse.quote(c, safe="")} for b, c in buttons]},
+                "at": body["at"]}   # 12-08：actionCard 也要带 at，否则正文末尾的 @工号 显示成一串数字（助手 4.1 早就这么做，12-04 真机验过）
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
     ctx = ssl.create_default_context(cafile="/etc/ssl/cert.pem")  # python.org 版 Python 不带根证书
     delivered = False
@@ -85,7 +90,13 @@ def send(title, text, at_me=True):
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
-    res = send(sys.argv[1], sys.argv[2])
+    btns, rest = [], sys.argv[3:]
+    while rest:
+        if rest[0] == "--btn" and len(rest) > 1 and "=" in rest[1]:
+            b, c = rest[1].split("=", 1); btns.append((b.strip(), c.strip())); rest = rest[2:]
+        else:
+            raise SystemExit(__doc__)
+    res = send(sys.argv[1], sys.argv[2], buttons=btns or None)
     if not sys.argv[1].startswith(("📡", "⚠️", "⏰")):   # 告警类不算「回了本人」
         # 值守用机器人回了本人：记一笔，群消息助手据此不再补「已收到」回执（3.4.3 降噪）
         try:

@@ -201,7 +201,7 @@ rs = ','.join(['%s/%s' % (c['seriesId'], c['episodeId']) for c in (d.get('search
 assert rs == self.get_env_value('reco_{k}_ctrl_rs'), '只动 HOT：searchRs 实验组与对照组应相同'
 if rm.get('actual') == 'table':
     its = sc.get('items') or []
-    sc_ = [i.get('final_score') for i in its if i.get('dominant') != 'pinned' and 'trial_new' not in (i.get('reason_codes') or []) and 'trial_reeval' not in (i.get('reason_codes') or [])]
+    sc_ = [i.get('final_score') for i in its if i.get('dominant') != 'pinned' and 'trial_new' not in (i.get('reason_codes') or []) and 'trial_reeval' not in (i.get('reason_codes') or []) and 'completed_tail' not in (i.get('reason_codes') or []) and i.get('final_score') is not None]   # 12-08：看完垫底（completed_tail）没有成绩分，不参与排序
     assert sc_ == sorted(sc_, reverse=True), '成绩表模式下非置顶卡应按 final_score 从高到低：%s' % sc_
     inprog = [i for i in its if (i.get('rank') or {{}}).get('kind') == 'in_progress']
     assert len(inprog) <= 2, '首屏在追剧 %d 张 > 2' % len(inprog)
