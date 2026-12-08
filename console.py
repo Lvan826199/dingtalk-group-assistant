@@ -2034,6 +2034,33 @@ def history(cid):
     return sorted(({"who": m.get("sender"), "time": m.get("createTime", ""), "text": str(m.get("content") or m.get("text") or "")} for m in msgs), key=lambda m: m["time"])
 
 
+def _plain(s):
+    """比对用：去掉 @ 提及和空白。"""
+    return re.sub(r"\s+", "", re.sub(r"<@[^>\s]*>?|@\S+", "", str(s or "")))
+
+
+def _mark_reply_and_source(th, reply):
+    """已处理详情：会话里那条发出的回复标绿（不再在末尾另贴一份）；没记原消息 ID 的（值守自动回复的留痕）
+    取回复前最近一条别人的消息当「被提及的原消息」标黄并定位（12-08 本人：点开详情要跳到对应消息、两种颜色）。"""
+    me = reply.get("sender") or A["CFG"].get("my_name")
+    key = _plain(reply.get("content"))[:40]
+    idx = next((i for i in range(len(th) - 1, -1, -1) if not th[i].get("anchor") and key
+                and (th[i].get("mid") and th[i].get("mid") == reply.get("message_id") or _plain(th[i].get("text")).startswith(key))), None)
+    if idx is None:
+        th.append({"who": me, "time": reply.get("create_time", ""), "text": str(reply.get("content") or ""),
+                   "mid": reply.get("message_id"), "reply": True})
+        idx = len(th) - 1
+    else:
+        th[idx]["reply"] = True
+    if not any(m.get("anchor") for m in th):
+        before = [i for i in range(idx) if th[i].get("who") and th[i].get("who") != me and not th[i].get("reply")]
+        pick = next((i for i in reversed(before) if "<@" in str(th[i].get("text")) or (me and "@" + me in str(th[i].get("text")))), None)
+        if pick is None and before:
+            pick = before[-1]
+        if pick is not None:
+            th[pick]["anchor"] = True
+
+
 def done_detail(no):
     """点开「已处理」：只读详情——原会话、AI 依据、问过 AI 的、最后结果（发出的原文、确认时间和方式）。"""
     rec = None
@@ -2062,8 +2089,7 @@ def done_detail(no):
     reply = rec.get("reply") or {}
     th = thread(no, {"cid": rec.get("cid"), "event": rec.get("event") or {"sender": rec.get("who"), "content": rec.get("what")}})
     if reply.get("content"):
-        th.append({"who": reply.get("sender") or A["CFG"].get("my_name"), "time": reply.get("create_time", ""),
-                   "text": str(reply.get("content") or ""), "mid": reply.get("message_id"), "reply": True})
+        _mark_reply_and_source(th, reply)
     commitment = context["commitment"]
     cpath = A.get("COMMITMENTS_PATH") or _p("logs", "commitments.json")
     if os.path.exists(cpath):
