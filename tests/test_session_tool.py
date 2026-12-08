@@ -158,11 +158,13 @@ def test_protocol_basics(tmp_path, env, fake):
         assert r["result"]["serverInfo"]["name"] == "qa-agent" and "tools" in r["result"]["capabilities"]
         assert r["result"]["protocolVersion"] == "2025-06-18"
         tools = s.request("tools/list")["result"]["tools"]
-        assert [t["name"] for t in tools] == ["list_items", "act_item", "ask_item", "bind_folder"]
+        assert [t["name"] for t in tools] == ["list_items", "act_item", "ask_item", "bind_folder", "project_info", "ask_owner", "owner_answer", "take_over", "next_event", "submit"]   # 4.1 加 3 个；12-08 加 ask_owner / owner_answer
         act = next(t for t in tools if t["name"] == "act_item")
         assert act["inputSchema"]["properties"]["action"]["enum"] == ["send", "edit_send", "skip", "done"]
         assert "明确" in act["description"]                                     # 只有用户明确说发才调用
-        assert sum(len(t["description"]) for t in tools) < 600                   # 描述要短
+        assert "先把全文给用户看" in act["description"] and "edit_send" in act["description"]   # 会话里起草：先给用户看，说发才发
+        assert "project_info" in r["result"]["instructions"]
+        assert sum(len(t["description"]) for t in tools) < 900                   # 描述要短（4.1 加了 3 个工具）
         assert s.request("ping")["result"] == {}
         assert s.request("no/such")["error"]["code"] == -32601
         s.raw("{不是 json")
@@ -271,7 +273,7 @@ def test_offline_message(tmp_path, env):
     s, _ = start(tmp_path, env)
     try:
         s.init()
-        for name, args in (("list_items", {}), ("act_item", {"no": "1130-1", "action": "send"}), ("ask_item", {"no": "1130-1", "question": "q"}), ("bind_folder", {"project": "pa"})):
+        for name, args in (("list_items", {}), ("act_item", {"no": "1130-1", "action": "send"}), ("ask_item", {"no": "1130-1", "question": "q"}), ("bind_folder", {"project": "pa"}), ("project_info", {})):
             text, err = s.tool(name, args)
             assert text == "群消息助手没有在运行，请先启动" and err
     finally:
@@ -291,7 +293,7 @@ def test_no_token_in_any_output(tmp_path, env, fake):
     try:
         s.init()
         s.request("tools/list")
-        for name, args in (("list_items", {}), ("list_items", {"project": "nope"}), ("act_item", {"no": "1", "action": "send"}), ("bind_folder", {"project": "pa"})):
+        for name, args in (("list_items", {}), ("list_items", {"project": "nope"}), ("act_item", {"no": "1", "action": "send"}), ("bind_folder", {"project": "pa"}), ("project_info", {})):
             s.tool(name, args)
     finally:
         err = s.close()

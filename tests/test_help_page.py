@@ -28,7 +28,7 @@ def test_help_commands_are_real_commands():
     assert {"#编号 可以发送", "#编号 不发：理由", "#编号 改成：新内容", "#编号 暂存：内容", "#编号 问：问题",
             "#编号 不归我：理由", "#编号 已处理：说明", "全部发送", "待回复", "清空", "提醒间隔 3小时", "群列表", "升级"} <= shown
     agent = (ROOT / "agent.py").read_text(encoding="utf-8")
-    for token in ("可以发送|可以发", "(?:不发|作废)", "改成", "暂存", "(?:问|请问|问一下)", "(?:不归我|和我无关)", "已处理{_REASON}",
+    for token in ("可以发送|可以发", "(?:不发|作废)", "改成", "暂存", "(?:问|请问|问一下)", "(?:不归我|和我无关)", "{HANDLED_WORD}{_REASON}", 'HANDLED_WORD = r"(?:已处理|',
                   "全部发送|全部发吧|全部发|全部可以发送|可以全部发送", "(?:一键)?清空(?:待回复)?", "提醒间隔", "群列表", '"升级"', "清理记录", "弹出"):
         assert token in agent or token in (ROOT / "console.py").read_text(encoding="utf-8"), token
 

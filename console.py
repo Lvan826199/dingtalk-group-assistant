@@ -355,7 +355,7 @@ def search_monitor_groups(query):
         cid, name = g.get("openConversationId"), g.get("title") or g.get("name")
         if not cid or not name or cid == A["CFG"].get("notify_group"):
             continue
-        matches[cid] = {"cid": cid, "name": name, "members": g.get("memberCount"), "existing": cid in _groups()}
+        matches[cid] = {"cid": cid, "name": name, "members": g.get("memberCount"), "existing": cid in _groups(), "project_name": group_project_name(name)}
     with GROUP_SEARCH_LOCK:
         now = time.time()
         for cid in list(GROUP_CANDIDATES):
@@ -499,8 +499,8 @@ def _free_color(projects):
     return min(range(PALETTE_N), key=lambda i: (used.count(i), i))
 
 
-def _tag_project(row, cid):
-    pid = _proj_of(cid)
+def _tag_project(row, cid, event=None):
+    pid = A["event_project"]({**(event or {}), "conversation_id": cid}) if event and event.get("_pid") else _proj_of(cid)
     row["project"], row["project_name"], row["project_color"] = pid, _proj_name(pid), _project_color(pid)
     return row
 
@@ -700,14 +700,14 @@ def rename_project(pid, name):
     _update_projects(f)
 
 
-def assign_group(cid, pid):
-    """把群改挂到某个项目；pid 为 personal 表示不归任何项目。"""
+def assign_group(cid, pid, join=False):
+    """把群改挂到某个项目；pid 为 personal 表示不归任何项目。join=True（安装向导）：加入这个项目，别的项目里的保留（4.1 共用群）。"""
     if cid not in _groups():
         raise ValueError("没有这个监听群")
     def f(cur):
         if pid != PROJ.PERSONAL and pid not in (cur.get("projects") or {}):
             raise ValueError("没有这个项目")
-        return {"projects": PROJ.assign_group(cur, cid, pid)["projects"]}
+        return {"projects": PROJ.assign_group(cur, cid, pid, join=join)["projects"]}
     _save_cfg_keys(f)
 
 
@@ -1104,8 +1104,13 @@ def projects_action(body):
     if act == "regen_dir":
         name = regen_project_dir(str(body.get("id") or "")); return {"msg": f"已为「{name}」重新生成空白的项目资料（规则和人员表请重新填写）"}
     if act in ("add_dir", "accept_dir"):
-        path = bind_folder(str(body.get("id") or ""), body.get("path"), body.get("replace") is True)
-        return {"msg": "已绑定文件夹：" + path}
+        got = []
+        path = bind_folder(str(body.get("id") or ""), body.get("path"), body.get("replace") is True, adopted=got)
+        return {"msg": "已绑定文件夹：" + path + ("；已用上文件夹里的 " + "、".join(got) if got else ""), "adopted": got}
+    if act == "approval_hook":
+        return {"msg": set_approval_hook(body.get("on") is True), "hookup": hookup_status()}
+    if act == "hookup_connect":
+        return {"msg": hookup_connect(), "hookup": hookup_status()}
     if act == "remove_dir":
         unbind_folder(str(body.get("id") or ""), body.get("path")); return {"msg": "已移除文件夹（文件夹本身没有动）"}
     if act == "dismiss_dir":
@@ -1147,17 +1152,11 @@ def _notify_name():
     return NAMES.get(cid) or (cfg.get("group_names") or {}).get(cid) or cfg.get("notify_group_name") or "提醒群"
 
 
-FUNCTION_FAMILY = "职能"      # 岗位族名以此开头的是职能岗位（行政 / 财务 / 人事 / 法务）：不属于任何项目，向导跳过「选项目」，群归「个人」
+FUNCTION_FAMILY = "职能"      # 岗位族名以此开头的是职能岗位（行政 / 财务 / 人事 / 法务）：不属于任何项目，向导选群时默认归「个人」
 
 
 def _function_ids(packs=None):
     return {r["id"] for f in (packs if packs is not None else PT.list_role_packages()) if str(f["family"]).startswith(FUNCTION_FAMILY) for r in f["roles"]}
-
-
-def _roles_all_function():
-    """已保存的岗位全是职能岗位（没选别的、没有「其他岗位」）。"""
-    ids = list(A["CFG"].get("role_packages") or [])
-    return bool(ids) and not _custom_role() and set(ids) <= _function_ids()
 
 
 def _has_real_project():
@@ -1165,8 +1164,9 @@ def _has_real_project():
 
 
 def setup_status():
-    """还有哪些没设置（给顶栏红点、横幅和向导用）。3.5 升级来的老配置（已有监听群、没在向导里选过岗位）
-    岗位和项目是向导之外配的，不算缺；只看监听群、提醒群、提醒机器人。返回 {"missing": [(名称, 向导第几步)], "legacy": bool}。"""
+    """还有哪些没设置（给顶栏红点、横幅和向导用）。向导 3 步：1 岗位、2 选群（每个群同时定项目）、3 提醒群和提醒机器人。
+    项目不再单独算一步：选了群就有归属（新建同名项目 / 已有项目 / 个人）。3.5 升级来的老配置（已有监听群、没在向导里选过岗位）
+    岗位是向导之外配的，不算缺。返回 {"missing": [(名称, 向导第几步)], "legacy": bool}。"""
     cfg = A["CFG"]
     monitored = bool(cfg.get("groups") or cfg.get("readonly_groups"))
     bound = bool(cfg.get("notify_group"))
@@ -1175,14 +1175,12 @@ def setup_status():
     if not legacy:
         if not (cfg.get("role_packages") or _custom_role()):
             miss.append(("岗位", 1))
-        if not _has_real_project() and not _roles_all_function():
-            miss.append(("项目", 2))
     if not monitored:
-        miss.append(("监听群", 3))
+        miss.append(("监听群", 2))
     if not bound:
-        miss.append(("提醒群", 4))
+        miss.append(("提醒群", 3))
     if not _robot_ok():
-        miss.append(("提醒机器人", 4))
+        miss.append(("提醒机器人", 3))
     warn = [f"项目「{n}」的资料目录不存在" for _, n in _missing_dirs()]
     return {"missing": miss, "legacy": bool(legacy), "warnings": warn}
 
@@ -1387,14 +1385,14 @@ def wizard_view():
              for pid, p in (cfg.get("projects") or {}).items()]
     real = _has_real_project()
     complete = not setup_status()["missing"]
-    done = bool((cfg.get("role_packages") or _custom_role()) and (real or _roles_all_function()) and (cfg.get("groups") or cfg.get("readonly_groups")))
+    done = bool((cfg.get("role_packages") or _custom_role()) and (cfg.get("groups") or cfg.get("readonly_groups")))
     return {"needed": wizard_needed(), "families": fams, "function_roles": sorted(_function_ids(packs)), "legacy_roles": legacy, "non_project": {"id": "non_project", "name": "非项目类岗位（行政 / 财务等）", "note": NON_PROJECT_NOTE},
             "packages": PT.list_project_packages(), "projects": projs, "roles": list(cfg.get("roles") or []), "role_packages": list(cfg.get("role_packages") or []),
             "custom_role": _custom_role(),
             "has_groups": bool(groups),
             "role_block_missing": _role_block_missing(),
             "done": bool(cfg.get("wizard_done")),
-            # 提醒机器人由第 4 步配置；本人是谁由部署步骤配置。缺了就在完成页说清楚，不能只写「设置好了」。
+            # 提醒机器人由第 3 步配置；本人是谁由部署步骤配置。缺了就在完成页说清楚，不能只写「设置好了」。
             "ready": {"name": bool(cfg.get("my_name")), "robot": _robot_ok()},
             "notify": {"bound": bool(cfg.get("notify_group")), "name": _notify_name(), "robot": _robot_ok()},   # 只给「配没配」，不回传地址和密钥
             # 第一次全部配完之前什么都不锁（返回上一步还能改）；全部配完后才「只增不改」（12-02 首次安装重跑）
@@ -1607,30 +1605,78 @@ def _clean_keywords(kws):
     return out
 
 
-def wizard_group(cids, pid, readonly=False, mode=None, scope=None, auto_keywords=None, auto_confirmed=False):
-    """第 3 步：把搜到（或已监听）的群挂到项目。mode：draft 出草稿 / readonly 只提醒 / record 只记录；scope：all 全部消息 / at 只看点名和关键词。
-    老的 readonly 布尔仍然认（没传 mode 时用它）。mode 还有 semi 半自动（要 auto_keywords）和 auto 自动回复（要 auto_confirmed=True）；同一步选的群用同一个处理方式。cids 可以是一个或多个。选完群后后台读群成员填人员表（人员表已有真实人员就不动）。"""
-    personal = pid in ("", PROJ.PERSONAL)
-    if personal:
-        if not set(A["CFG"].get("role_packages") or []) & _function_ids():   # 选了职能岗位（含同时选了研发类）才可以不挂项目（群归「个人」）
+GROUP_SUFFIXES = ("测试群", "协调群", "项目群", "工作群", "沟通群", "讨论群", "交流群", "群")
+NEW_PROJECT = "new"              # 向导选群时「新建同名项目」
+
+
+def group_project_name(title):
+    """群名 -> 默认项目名：去掉结尾的「测试群 / 协调群 / 项目群 / 群」等和多余的分隔符；去完是空的就用整个群名。最多 40 字。"""
+    t = re.sub(r"\s+", " ", str(title or "")).strip()
+    name = t
+    for suf in GROUP_SUFFIXES:
+        if name.endswith(suf):
+            name = name[:-len(suf)]
+            break
+    name = re.sub(r"[\s\-_·•|/｜、，,（(【\[]+$", "", name).strip()
+    return (name or t)[:40]
+
+
+def _same_name_project(name):
+    return next((k for k, p in (A["CFG"].get("projects") or {}).items() if p.get("name") == name and not is_placeholder_project(p)), None)
+
+
+def wizard_group(cids, pid, readonly=False, mode=None, scope=None, auto_keywords=None, auto_confirmed=False, assign=None):
+    """第 2 步：选群，同时定每个群归哪个项目。mode：draft 出草稿 / readonly 只提醒 / record 只记录；scope：all 全部消息 / at 只看点名和关键词。
+    老的 readonly 布尔仍然认（没传 mode 时用它）。mode 还有 semi 半自动（要 auto_keywords）和 auto 自动回复（要 auto_confirmed=True）；同一步选的群用同一个处理方式。
+    assign = [{cid, project, name?}]：project 是已有项目 id / personal（个人）/ new（新建同名项目，名字按群名推，或用 name）；
+    同名项目已存在就直接用它，不重复建。没传 assign 时按老写法：cids 一个或多个，都归 pid。选完群后后台读群成员填人员表（人员表已有真实人员就不动）。"""
+    projects = A["CFG"].get("projects") or {}
+    if assign is None:
+        if isinstance(cids, str):
+            cids = [cids]
+        assign = [{"cid": c, "project": pid} for c in (cids or []) if c]
+    if not isinstance(assign, list) or any(not isinstance(x, dict) for x in assign):
+        raise ValueError("群和项目的格式不对")
+    plan, seen = [], set()
+    for x in assign:
+        cid, target = str(x.get("cid") or ""), str(x.get("project") or "")
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        if target in ("", PROJ.PERSONAL):
+            target = PROJ.PERSONAL
+        elif target == NEW_PROJECT:
+            raw = re.sub(r"\s+", " ", str(x.get("name") or "")).strip()
+            title = (_candidate(cid) or {}).get("name") or _groups().get(cid) or ""
+            name = raw[:40] if raw else group_project_name(title)
+            if not name:
+                raise ValueError("新建项目要有名字：请换成已有项目，或重新搜一下群")
+            target = ("new", name)
+        elif target not in projects:
             raise ValueError("没有这个项目")
-        pid = PROJ.PERSONAL
-    elif pid not in (A["CFG"].get("projects") or {}):
-        raise ValueError("没有这个项目")
-    if isinstance(cids, str):
-        cids = [cids]
-    cids = [str(c) for c in (cids or []) if c]
-    if not cids:
+        plan.append((cid, target))
+    if not plan:
         raise ValueError("请至少勾选一个群")
-    for cid in cids:                                                        # 先全部检查一遍，免得改了一半才报错
+    for cid, _ in plan:                                                     # 先全部检查一遍，免得改了一半才报错
         if cid == A["CFG"].get("notify_group"):
             raise ValueError("这个群是你的提醒群，不能同时当监听群。请换一个群")
         _need_auto_confirm(cid, mode, auto_confirmed)
     auto_keywords = _clean_keywords(auto_keywords)
-    for cid in cids:
+    for cid, _ in plan:
         if cid not in _groups() and _stale(cid):
             raise ValueError(STALE_SEARCH_MSG)
-    for cid in cids:
+    made, created = {}, []                                                  # 新建同名项目：同一个名字只建一次；已有同名项目就用它
+    pkgs = {p["name"]: p["id"] for p in PT.list_project_packages()}
+    for i, (cid, target) in enumerate(plan):
+        if isinstance(target, tuple):
+            name = target[1]
+            if name not in made:
+                made[name] = _same_name_project(name)
+                if not made[name]:
+                    made[name] = wizard_project(name, package=pkgs.get(name))   # 名字和内置项目资料一样：直接用那份资料
+                    created.append(_proj_name(made[name]))
+            plan[i] = (cid, made[name])
+    for cid, target in plan:
         candidate = _candidate(cid)
         group = {"cid": cid, "mode": mode} if mode else {"cid": cid, "readonly": bool(readonly)}
         if scope:
@@ -1638,17 +1684,20 @@ def wizard_group(cids, pid, readonly=False, mode=None, scope=None, auto_keywords
         if auto_keywords is not None:
             group["auto_keywords"] = auto_keywords
         A["save_monitor_settings"]({"group": group}, candidate)
-        assign_group(cid, pid)
+        assign_group(cid, target, join=True)                               # 4.1：给第二个项目也选上同一个群 = 共用群（不再从第一个项目搬走）
     _save_cfg_keys({"wizard_done": True})
-    if personal:
-        return {"people_loading": False}
-    try:
-        need = not _real_people(project_file(pid, "people")["rows"])
-    except ValueError:                                                      # 人员表文件坏了：不碰它
-        need = False
-    if need:
-        _spawn_people_autoload(pid)
-    return {"people_loading": need}
+    loading = False
+    for target in dict.fromkeys(t for _, t in plan):
+        if target == PROJ.PERSONAL:
+            continue
+        try:
+            need = not _real_people(project_file(target, "people")["rows"])
+        except ValueError:                                                  # 人员表文件坏了：不碰它
+            need = False
+        if need:
+            _spawn_people_autoload(target)
+            loading = True
+    return {"people_loading": loading, "created": created, "projects": {cid: t for cid, t in plan}}
 
 
 def wizard_action(body):
@@ -1665,8 +1714,8 @@ def _wizard_action(body):
     if act == "roles":
         return wizard_roles(body.get("roles"), bool(body.get("non_project")), body.get("custom"))
     if act == "group":
-        return wizard_group(body.get("cids") or body.get("cid"), str(body.get("project") or ""), bool(body.get("readonly")), body.get("mode") or None, body.get("scope") or None, body.get("auto_keywords"), body.get("auto_confirmed") is True)
-    if act == "project":
+        return wizard_group(body.get("cids") or body.get("cid"), str(body.get("project") or ""), bool(body.get("readonly")), body.get("mode") or None, body.get("scope") or None, body.get("auto_keywords"), body.get("auto_confirmed") is True, body.get("assign"))
+    if act == "project":                     # 老的「选项目」一步（3 步向导里不再用；接口保留）
         return {"id": wizard_project(body.get("name"), body.get("package") or None, body.get("local_dir") or None)}
     if act == "dismiss":                     # 「稍后再说」：记下时间，没配完的话 24 小时后再自动弹一次
         _save_cfg_keys({"wizard_done": True, "wizard_dismissed_at": time.time()}); return {}
@@ -1681,7 +1730,7 @@ def _wizard_action(body):
         return wizard_notify_group(body.get("mode"), body.get("cid"), body.get("confirm") is True)
     if act == "robot":
         return wizard_robot(body.get("address"), body.get("key"))
-    if act == "code_dirs":                   # 第 2 步可选：项目在电脑上的文件夹；只增不改，已绑到别的项目就报错
+    if act == "code_dirs":                   # 老向导的「项目在电脑上的文件夹」（3 步向导里不再用；接口保留）：只增不改，已绑到别的项目就报错
         dirs = body.get("dirs") or []
         if not isinstance(dirs, list):
             raise ValueError("文件夹格式不对")
@@ -1691,7 +1740,7 @@ def _wizard_action(body):
 
 
 def wizard_notify_group(mode, cid=None, confirm=False):
-    """第 4 步：绑定提醒群（必选：草稿、提醒和本人指令都靠它）。create 让助手建一个只有本人的群；existing 用搜索出来的已有群（不能是正在监听的群）。"""
+    """第 3 步：绑定提醒群（必选：草稿、提醒和本人指令都靠它）。create 让助手建一个只有本人的群；existing 用搜索出来的已有群（不能是正在监听的群）。"""
     if mode not in ("create", "existing"):
         raise ValueError("请先选一种提醒群的设置方式")
     if A["CFG"].get("notify_group"):
@@ -1797,12 +1846,28 @@ def _wizard_robot(address, key):
     return out
 
 
+AT_ID_RE = re.compile(r"<@([^\s<>]+)>")
+
+
+def _at_names(pairs, groups):
+    """<@id> → 名字表（操作台把提及显示成 @姓名，12-07）。pairs=[(cid, 文字)]：出现认不出的 id 时，后台拉一次那个群的成员名单补上，不等它。"""
+    get = A.get("at_name_map")
+    names = get() if get else {}
+    want = {cid for cid, t in pairs if cid in groups and any(i not in names for i in AT_ID_RE.findall(str(t or "")))}
+    if want and A.get("refresh_at_names"):
+        try:
+            A["refresh_at_names"](sorted(want))
+        except Exception:
+            pass
+    return names
+
+
 def state():
     items, drafts, groups, now = A["_open_load"](), _drafts(), _groups(), time.time()
     setup = setup_status()
     task_history = _task_history()
     remind = max(1, int(A["CFG"].get("remind_after_minutes") or 120)) * 60
-    judge, send = [], []
+    judge, send, at_pairs = [], [], []
     for no, x in sorted(items.items(), key=lambda kv: kv[1].get("ts", 0), reverse=True):
         if x.get("kind") == "execution":
             continue  # 本人明确的执行指令只在执行区显示，不再当作等待本人决定的消息
@@ -1815,8 +1880,10 @@ def state():
                 "draft": d.get("draft", ""), "qa": x.get("qa", [])[-5:], "overdue": now - x.get("ts", now) > remind,
                 "can_send": A["can_reply"](x.get("cid"), {**ev, "conversation_id": x.get("cid")} if ev or x.get("cid") else None), "sent": context["sent"],
                 "sent_at": context["sent_at"], "reply_status": context["reply_status"],
-                "commitment": context["commitment"], "task_key": x.get("task_key", "")}
-        _tag_project(card, x.get("cid"))
+                "commitment": context["commitment"], "task_key": x.get("task_key", ""),
+                "by": "会话起草" if str(d.get("by") or "").startswith("session:") else ""}
+        _tag_project(card, x.get("cid"), ev)
+        at_pairs += [(x.get("cid"), card[k]) for k in ("text", "draft", "sent")]
         (send if card["draft"] else judge).append(card)
     done = []
     path = _p("logs", "closed.jsonl")
@@ -1850,6 +1917,7 @@ def state():
         d["commitment_text"] = c.get("commitment_text", "")
         _tag_project(d, d.get("cid"))
         d.setdefault("group", _where(d.get("cid"), d.get("who"), groups))   # 已处理记录没存群名，页面原来一律显示「私聊」（11-26）
+    at_pairs += [(d.get("cid"), t) for d in done[:CLOSED_N] for t in (d.get("what"), d.get("sent"), (d.get("reply") or {}).get("content") if isinstance(d.get("reply"), dict) else None)]
     counts = {}
     for c in judge + send:
         counts[c["project"]] = counts.get(c["project"], 0) + 1
@@ -1874,8 +1942,10 @@ def state():
             "today_done": sum(1 for x in done if x.get("done", "").startswith(time.strftime("%m-%d"))),
             "queue": A["Q"].qsize() + A["READY"].qsize() + len(A.get("WAITING") or []), "processing": A["BUSY"]["n"],
             "owner": A["owner_snapshot"](),
+            "takeover": [x for x in A["takeover_status"]() if x["alive"]],
             "notifications": [{**x, "display_text": notification_body(x.get("text", ""))}
                               for x in A["notification_snapshot"]()],
+            "at_names": _at_names(at_pairs, groups),
             "time": time.strftime("%H:%M:%S")}
 
 
@@ -1935,6 +2005,7 @@ def thread(no, x=None):
         for m in rows:
             if m.get("mid") == source_id:
                 m["anchor"] = True
+    _at_names([(cid, m["text"]) for m in rows], _groups())
     return rows
 
 
@@ -2163,6 +2234,72 @@ def resolve_project(cwd):
             "match": r["match"], "candidates": [{"id": c, "name": _proj_name(c)} for c in r["candidates"]]}
 
 
+SESSION_HANDBOOK_MAX = 30000      # 会话里的工作手册最多给这么多字，多了截断并写明
+
+
+def _session_read(path):
+    """读项目资料文件（路径只来自配置）：(内容, 读不到的原因)。没有文件 → ("", "")；读失败不抛错，降级成「读不到」。"""
+    if not path:
+        return "", ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read(), ""
+    except FileNotFoundError:
+        return "", ""
+    except (OSError, UnicodeDecodeError):
+        return "", "读不到"
+
+
+def _session_people(path):
+    """人员表 → (行, 说明)；没有配置人员表返回 (None, "")，读失败或格式不对返回 (None, 原因)。"""
+    if not path or not os.path.exists(path):
+        return None, ""
+    raw, err = _session_read(path)
+    if err:
+        return None, err
+    if not raw.strip():
+        return [], ""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None, "读不到（格式不对）"
+    items = (data.get("人员") if isinstance(data, dict) else data) or []
+    if not isinstance(items, list):
+        return None, "读不到（格式不对）"
+    rows = [{k: str((r or {}).get(k) or "") for k in PEOPLE_KEYS} for r in items if isinstance(r, dict)]
+    return _real_people(rows), ""
+
+
+def session_project(project="", cwd=""):
+    """project_info 用的只读项目资料：名字、id、群、绑定的文件夹、工作手册（超长截断）、人员表。
+    project 省略时按 cwd 认项目；没绑定或有歧义不猜，返回可选项目。文件路径只取配置，不接受客户端传路径；记忆目录不返回。"""
+    project = str(project or "").strip()
+    cfg = A["CFG"]
+    plist = [{"id": k, "name": v.get("name") or k} for k, v in (cfg.get("projects") or {}).items()] + [{"id": PROJ.PERSONAL, "name": "个人"}]
+    if project:
+        pid, match = find_project(project), "given"
+    else:
+        r = resolve_project(cwd)
+        if r["match"] != "exact":
+            return {"match": r["match"], "candidates": r["candidates"], "projects": plist}
+        pid, match = r["project_id"], "exact"
+    p = PROJ.project_info(cfg, A["HOME"], pid)
+    groups, names = _groups(), {}
+    if pid == PROJ.PERSONAL:                      # 个人：没分到项目的群 + 私聊
+        cids = [c for c in groups if _proj_of(c) == PROJ.PERSONAL]
+    else:
+        cids = [c for c in (p.get("groups") or []) if isinstance(c, str)]
+    shown = [_shown_group(c, groups) if c in groups else (cfg.get("group_names", {}).get(c) or c) for c in cids]
+    text, err = _session_read(p.get("handbook") or "")
+    people, perr = _session_people(p.get("people") or "")
+    mem = p.get("memory") or ""
+    return {"match": match, "project": {
+        "id": pid, "name": p.get("name") or pid, "groups": shown, "dirs": PROJ.code_dirs(cfg, pid),
+        "handbook": text[:SESSION_HANDBOOK_MAX], "handbook_len": len(text), "handbook_truncated": len(text) > SESSION_HANDBOOK_MAX,
+        "handbook_error": err, "people": people, "people_error": perr,
+        "has_memory": bool(mem) and os.path.isdir(mem)}}
+
+
 def _check_dir(path):
     p = os.path.expanduser(str(path or "").strip())
     if not p:
@@ -2174,14 +2311,86 @@ def _check_dir(path):
     return p
 
 
-def bind_folder(pid, path, replace=False):
-    """把文件夹绑到项目（personal = 个人，存配置顶层 code_dirs）。返回保存的路径。"""
+def bind_folder(pid, path, replace=False, adopted=None):
+    """把文件夹绑到项目（personal = 个人，存配置顶层 code_dirs）。返回保存的路径。
+    文件夹最上层有 工作手册.md / people.json、项目自己的还是空白模板时顺手用上（见 adopt_folder_materials）；用上的文件名追加进 adopted。"""
     p = _check_dir(path)
     if pid != PROJ.PERSONAL and pid not in (A["CFG"].get("projects") or {}):
         raise ValueError("没有这个项目")
     _save_cfg_keys(lambda cur: _dir_keys(cur, PROJ.bind_dir(cur, pid, p, replace)))
     _drop_suggestions(p)
-    return PROJ.real_dir(p)
+    real = PROJ.real_dir(p)
+    try:
+        got = adopt_folder_materials(pid, real)
+    except (OSError, ValueError) as ex:                                     # 资料没用上不影响绑定
+        A["log"]("文件夹里的项目资料没用上", type(ex).__name__)
+        got = []
+    if adopted is not None:
+        adopted.extend(got)
+    return real
+
+
+BLANK_HANDBOOK_BODY = "（这里写这个项目的规则：项目简介、群分工、单号写法、什么事找谁、不能做的事。）"
+
+
+def _blank_handbook(text):
+    """项目手册还是空白模板吗：空的、和空白模板包一字不差、或者是建项目时补的最简模板。"""
+    t = str(text or "").strip()
+    if not t:
+        return True
+    try:
+        if t == open(os.path.join(PT.ROOT, "packages", PT.BLANK_PACKAGE, "工作手册.md"), encoding="utf-8").read().strip():
+            return True
+    except OSError:
+        pass
+    lines = t.splitlines()
+    return len(lines) >= 2 and lines[0].startswith("# ") and lines[0].endswith("项目工作手册") and "\n".join(lines[1:]).strip() == BLANK_HANDBOOK_BODY
+
+
+def _people_rows(data):
+    items = (data.get("人员") if isinstance(data, dict) else data) or []
+    return [{k: str((r or {}).get(k) or "") for k in PEOPLE_KEYS} for r in items if isinstance(r, dict)] if isinstance(items, list) else []
+
+
+def adopt_folder_materials(pid, folder):
+    """绑定的文件夹最上层有 工作手册.md / people.json：项目自己的还是空白模板（人员表没有真实人员）时，复制过来当项目资料。
+    本人改过的文件一律不动；覆盖前留 .bak。返回用上的文件名列表。「个人」没有项目资料，不做。"""
+    if pid == PROJ.PERSONAL:
+        return []
+    p = (A["CFG"].get("projects") or {}).get(pid)
+    if not p or not os.path.isdir(folder):
+        return []
+    out = []
+    mine = os.path.abspath(os.path.join(A["HOME"], "工作手册.md"))
+    src, hb = os.path.join(folder, "工作手册.md"), p.get("handbook")
+    if hb and os.path.abspath(hb) != mine and os.path.abspath(src) != os.path.abspath(hb) and os.path.isfile(src):
+        new = _read_text(src)
+        if new.strip() and len(new) <= HANDBOOK_MAX and _blank_handbook(_read_text(hb)):
+            _write_with_backup(hb, new.encode("utf-8"))
+            out.append("工作手册.md")
+    src = os.path.join(folder, "people.json")
+    if os.path.isfile(src) and os.path.abspath(src) != os.path.abspath(_people_path(p)):
+        raw = _read_text(src)
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = None
+        if data is not None and _real_people(_people_rows(data)):
+            with PEOPLE_LOCK:
+                try:
+                    have = _real_people(project_file(pid, "people")["rows"])
+                except ValueError:                                          # 项目自己的人员表坏了：不碰它
+                    have = True
+                if not have:
+                    _write_with_backup(_people_path(p), raw.encode("utf-8"))
+                    out.append("people.json")
+            if "people.json" in out and not p.get("people"):
+                path = _people_path(p)
+                def f(projects):
+                    if pid in projects and not projects[pid].get("people"):
+                        projects[pid]["people"] = path
+                _update_projects(f)
+    return out
 
 
 def _dir_keys(cur, cfg):
@@ -2200,6 +2409,152 @@ def unbind_folder(pid, path):
         raise ValueError("请填写文件夹路径")
     path = os.path.expanduser(str(path).strip())
     _save_cfg_keys(lambda cur: _dir_keys(cur, PROJ.unbind_dir(cur, pid, path)))
+
+
+# ---------- 会话接入状态（操作台「监听设置 → 项目」最上面一行）：Claude Code / Codex 登记没登记、「等你批准」提醒开没开 ----------
+HOOKUP = {"t": 0, "v": None, "busy": False}
+HOOKUP_TTL = 300                 # 5 分钟内复用上次查到的结果；查一次要跑 claude / codex mcp get，放后台，不拖慢页面
+HOOKUP_LOCK = threading.Lock()
+
+
+def _hookup_refresh():
+    """跑一次检查（同步）：结果存进 HOOKUP。出错记成「查不出」。"""
+    try:
+        import session_tool
+        v = session_tool.client_status()
+    except Exception as ex:
+        A["log"]("会话接入状态没查出来", type(ex).__name__)
+        v = [{"name": "Claude Code", "state": "unknown"}, {"name": "Codex", "state": "unknown"}]
+    with HOOKUP_LOCK:
+        HOOKUP.update(t=time.time(), v=v, busy=False)
+    return v
+
+
+def hookup_status(refresh=False):
+    """{clients: [{name, state}], checking, approval_hook}。clients 用缓存；过期或 refresh 时在后台重查，这次先回旧值（第一次是空表 + checking）。"""
+    with HOOKUP_LOCK:
+        stale = HOOKUP["v"] is None or refresh or time.time() - HOOKUP["t"] > HOOKUP_TTL
+        start = stale and not HOOKUP["busy"]
+        if start:
+            HOOKUP["busy"] = True
+        v, busy = HOOKUP["v"], HOOKUP["busy"]
+    if start:
+        threading.Thread(target=_hookup_refresh, daemon=True).start()
+    try:
+        import session_tool
+        hook = session_tool.approval_hook_registered()
+    except Exception:
+        hook = False
+    return {"clients": list(v or []), "checking": bool(busy), "approval_hook": bool(hook)}
+
+
+def set_approval_hook(on):
+    """和 session_tool.py --approval-hook on|off 同一段代码：只动 Claude 设置里自己这一条。设置文件读不了就报错、不改。"""
+    import session_tool
+    line = session_tool.approval_hook(bool(on))
+    if not line.startswith(("已登记", "已去掉")):
+        raise ValueError(line)
+    return "已打开「会话在等你批准」提醒" if on else "已关掉「会话在等你批准」提醒"
+
+
+def hookup_connect():
+    """页面上点「接入」：和 agent.py session-setup 一样登记到本机的 Claude Code / Codex（登记到别处的换成这一份），然后重查状态。"""
+    import session_tool
+    line = session_tool.setup()
+    _hookup_refresh()
+    return line
+
+
+# ---------- 4.1 会话接管（session_tool.py 的 take_over / next_event / submit 走这里；仅本机 + X-Key + 租约）----------
+def _takeover_pid(project, cwd):
+    """接管哪个项目：说了项目名按名字；没说按当前文件夹（绑定的项目）。"""
+    if str(project or "").strip():
+        pid = find_project(project)
+    else:
+        r = PROJ.resolve_dir(A["CFG"], cwd) if str(cwd or "").strip() else {"match": "none"}
+        if r["match"] != "exact":
+            raise ValueError("当前文件夹没有绑定项目：请说要接管哪个项目（如「这个会话接管 XX 项目」）；现有项目："
+                             + "、".join(p.get("name") or k for k, p in (A["CFG"].get("projects") or {}).items()))
+        pid = r["project_id"]
+    if pid == PROJ.PERSONAL:
+        raise ValueError("「个人」不是项目，不能接管；请说要接管哪个项目")
+    return pid
+
+
+def session_claim(body):
+    """接管 / 替换 / 退出。当前文件夹还没绑项目时顺手绑到这个项目（用户只需要说一句「这个会话接管 XX 项目」）。"""
+    cwd, lease = str(body.get("cwd") or "").strip(), str(body.get("lease") or "")
+    pid = _takeover_pid(body.get("project"), cwd)
+    name = _proj_name(pid)
+    if body.get("release") is True:
+        r = A["takeover_release"](pid, lease)
+        return {"ok": True, "project_id": pid, "project_name": name, "released": True,
+                "msg": f"已退出接管「{name}」：之后这个项目的消息由助手自己出草稿" + (f"；{r['returned']} 条没处理完的消息退回助手" if r["returned"] else "")
+                       + (f"；你交代的 {r['tasks']} 件事没做完，要的话重新说" if r["tasks"] else "")}
+    bound = False
+    if cwd:
+        hit = PROJ.resolve_dir(A["CFG"], cwd)
+        if hit["match"] == "exact" and hit["project_id"] != pid:
+            raise ValueError(f"这个文件夹绑定的是「{_proj_name(hit['project_id'])}」，不能在这里接管「{name}」；请到「{name}」的项目文件夹里接管")
+        if hit["match"] == "ambiguous":
+            raise ValueError("当前文件夹是几个项目文件夹的上层，请在具体的项目文件夹里接管")
+        if hit["match"] == "none":
+            if PROJ.too_broad(cwd):
+                raise ValueError("当前文件夹范围太大（根目录、用户主目录或它的上层），请在具体的项目文件夹里接管")
+            _check_dir(cwd)
+            bound = True                                                   # 接管成功后再绑（审查中5：409 / 旧值守在岗时不留绑定）
+    held = [str(x) for x in (body.get("leases") or []) if x][:20] + ([lease] if lease else [])   # 本会话已持有的：再说一次接管就是续上，不算冲突
+    r = A["takeover_claim"](pid, cwd, str(body.get("client") or ""), str(body.get("host") or ""), body.get("replace") is True, held, body.get("hook") is True)
+    if bound:
+        try:
+            bind_folder(pid, cwd)
+        except (ValueError, OSError):
+            A["takeover_release"](pid, r["lease"])                         # 绑不上就不算接管成功，退回原状
+            raise
+    p = PROJ.project_info(A["CFG"], A["HOME"], pid)
+    groups = _groups()
+    rows = [{"name": _shown_group(c, groups) if c in groups else c, "mode": A["MODE_LABEL"].get(A["group_mode"](c), ""),
+             "shared": len(PROJ.projects_of(A["CFG"], c)) > 1} for c in p.get("groups") or []]
+    pending = sum(1 for x in A["_open_load"]().values() if A["event_project"](x.get("event") or {"conversation_id": x.get("cid")}) == pid)
+    return {"ok": True, "lease": r["lease"], "tid": r["tid"], "project_id": pid, "project_name": name, "groups": rows,
+            "replaced": r["replaced"], "again": r["again"], "bound": bound, "pending_items": pending}
+
+
+def _int(v, default=0):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return default
+
+
+def _leases(body):
+    leases = body.get("leases")
+    if not isinstance(leases, dict) or not leases:
+        raise ValueError("缺少接管凭据：请先说「这个会话接管 XX 项目」")
+    return {str(k): str(v) for k, v in leases.items()}
+
+
+def session_takeover_post(path, body):
+    """POST /api/session/{claim,beat,take,submit} → (状态码, 返回体)。"""
+    if A["UPDATE_EXIT"].is_set():
+        return 503, {"msg": "助手正在升级，稍后再试"}
+    try:
+        if path == "/api/session/claim":
+            return 200, session_claim(body)
+        if path == "/api/session/beat":
+            return 200, A["takeover_beat"](_leases(body))
+        if path == "/api/session/take":
+            return 200, A["takeover_take"](_leases(body), _int(body.get("wait")))
+        if body.get("kind") == "approval":                    # Claude 等批准钩子：没有租约，按文件夹找接管中的项目
+            return 200, {"ok": True, "told": A["takeover_approval"](str(body.get("cwd") or ""))}
+        return 200, A["takeover_submit"](_leases(body), str(body.get("event_id") or ""), str(body.get("kind") or ""),
+                                         text=str(body.get("text") or ""), basis=str(body.get("basis") or ""), suggest=str(body.get("suggest") or "draft"),
+                                         summary=str(body.get("summary") or ""), files=body.get("files") or "", tests=body.get("tests") or "",
+                                         need=str(body.get("need") or ""))
+    except A["TakeoverError"] as ex:
+        return ex.code, {"msg": str(ex), **({"conflict": True} if ex.code == 409 else {}), **({"lost": True} if ex.code == 410 else {})}
+    except ValueError as ex:
+        return 400, {"msg": str(ex)}
 
 
 def _draft_hash(text):
@@ -2546,6 +2901,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps([_tag_project({"cid": c, "name": ding_name(c, n)}, c) for c, n in _groups().items()], ensure_ascii=False))
         if u.path == "/api/projects":
             return self._send(200, json.dumps(projects_view(), ensure_ascii=False))
+        if u.path == "/api/hookup":                    # 会话接入状态：只读，查命令在后台跑，这里不等
+            return self._send(200, json.dumps(hookup_status(), ensure_ascii=False))
         if u.path == "/api/projects/file":
             q = urllib.parse.parse_qs(u.query)
             try:
@@ -2600,6 +2957,22 @@ class H(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(u.query)
             try:
                 r = resolve_project((qs.get("cwd") or [""])[0]) if u.path.endswith("resolve") else session_items((qs.get("project") or [""])[0])
+            except ValueError as ex:
+                return self._send(400, json.dumps({"msg": str(ex)}, ensure_ascii=False))
+            return self._send(200, json.dumps(r, ensure_ascii=False))
+        if u.path in ("/api/takeover", "/api/session/events"):   # 4.1 会话接管：仅本机
+            if not self._local():
+                return self._send(403, '{"msg":"只允许本机调用"}')
+            if u.path == "/api/takeover":
+                return self._send(200, json.dumps({"projects": A["takeover_status"]()}, ensure_ascii=False))
+            qs = urllib.parse.parse_qs(u.query)
+            arg = lambda k: (qs.get(k) or [""])[0]
+            r = A["takeover_summaries"](arg("project_id"), arg("tid"), _int(arg("after"), -1), _int(arg("wait")))
+            return self._send(200, json.dumps(r, ensure_ascii=False))
+        if u.path == "/api/session/project":           # 会话里的 project_info：只读，不改文件、不调 AI、不发消息
+            qs = urllib.parse.parse_qs(u.query)
+            try:
+                r = session_project((qs.get("project") or [""])[0], (qs.get("cwd") or [""])[0])
             except ValueError as ex:
                 return self._send(400, json.dumps({"msg": str(ex)}, ensure_ascii=False))
             return self._send(200, json.dumps(r, ensure_ascii=False))
@@ -2725,12 +3098,32 @@ class H(BaseHTTPRequestHandler):
                 return self._send(400, '{"msg":"格式不对"}')
             try:
                 pid = find_project(body.get("project"))
-                saved = bind_folder(pid, body.get("path"), body.get("replace") is True)
+                got = []
+                saved = bind_folder(pid, body.get("path"), body.get("replace") is True, adopted=got)
             except ValueError as ex:
                 return self._send(400, json.dumps({"msg": str(ex), **({"conflict": True} if isinstance(ex, PROJ.DirConflict) else {})}, ensure_ascii=False))
             except OSError:
                 return self._send(500, '{"msg":"保存失败，请检查配置目录权限；原设置保留"}')
-            return self._send(200, json.dumps({"ok": True, "project_id": pid, "path": saved, "msg": f"已把 {saved} 绑定到「{_proj_name(pid)}」"}, ensure_ascii=False))
+            return self._send(200, json.dumps({"ok": True, "project_id": pid, "path": saved, "msg": f"已把 {saved} 绑定到「{_proj_name(pid)}」" + ("；已用上文件夹里的 " + "、".join(got) if got else "")}, ensure_ascii=False))
+        if path in ("/api/session/claim", "/api/session/beat", "/api/session/take", "/api/session/submit"):   # 4.1 会话接管：仅本机 + 租约
+            if not self._local():
+                return self._send(403, '{"msg":"只允许本机调用"}')
+            code, r = session_takeover_post(path, body)
+            return self._send(code, json.dumps(r, ensure_ascii=False))
+        if path in ("/api/session/ask", "/api/session/answer"):   # 12-08 会话的 ask_owner / owner_answer：仅本机 + X-Key
+            if not self._local():
+                return self._send(403, '{"msg":"只允许本机调用"}')
+            if not isinstance(body, dict):
+                return self._send(400, '{"msg":"格式不对"}')
+            try:
+                if path.endswith("/ask"):
+                    r = A["ask_owner_create"](body.get("title"), body.get("text"), body.get("options"), str(body.get("cwd") or ""),
+                                              body.get("leases") if isinstance(body.get("leases"), dict) else {}, str(body.get("client") or ""))
+                else:
+                    r = A["ask_owner_answer"](body.get("qid"), _int(body.get("wait")))
+            except ValueError as ex:
+                return self._send(400, json.dumps({"msg": str(ex)}, ensure_ascii=False))
+            return self._send(200, json.dumps(r, ensure_ascii=False))
         if path == "/api/say":                       # 3.4：以前排在 404 判断后面，聊天框发出去一直没反应
             if not isinstance(body.get("text", ""), str):
                 return self._send(400, '{"msg": "内容格式不对"}')
@@ -3062,6 +3455,7 @@ dialog .btn{height:32px;padding-top:0;padding-bottom:0}dialog .btn.sm{padding-le
 <div class="msec" id="dmSec"><b>私聊</b><p class="monitor-hint" style="margin:4px 0 8px">要不要让助手也留意别人私聊你的消息。</p><div id="dmBody"></div></div>
 <div class="msec" id="projSec"><div class="btns"><b style="flex:1">项目</b><button class="btn" onclick="reopenWizard()">打开安装向导（添加岗位、项目、群）</button></div>
 <div id="projError" class="monitor-error" role="alert"></div>
+<div id="hookup" class="monitor-hint" style="margin:6px 0 10px"></div>
 <div id="projList"></div>
 <div class="proj-add"><b>新建项目</b>
 <div class="fld" style="margin-top:8px"><label for="projNew">项目名称</label><input type="text" id="projNew" maxlength="40" placeholder="例如：项目" onkeydown="onEnter(event,()=>createProject($('projCreate')))"></div>
@@ -3096,14 +3490,19 @@ function errText(e){return e&&e.name==='AbortError'?'助手响应超时':(e&&e.m
 // 链接只认 http(s)://，且还原实体后不能含空白、引号、尖括号；不合格的原样当文字显示。
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const unesc=s=>String(s).replace(/&(amp|lt|gt|quot|#39);/g,(m,k)=>({amp:'&',lt:'<',gt:'>',quot:'"','#39':"'"}[k]));
+// 提及 <@openDingtalkId> 显示成 @姓名（名字表 AT 随 /api/state 下发，12-07）；认不出的才写 @某人。名字一律转义。
+let AT={};
+// 摘要截到 60 字时可能把末尾的 <@id 截断（没有 >）：按前缀认人（12-08 本人：操作台还是一串 ID）。
+const atName=id=>{if(Object.prototype.hasOwnProperty.call(AT,id)&&AT[id])return AT[id];const k=id.length>=8&&Object.keys(AT).find(x=>x.startsWith(id));return (k&&AT[k])||'某人'};
+const atText=s=>String(s??'').replace(/<@([^\s<>]+)(?:>|$)/g,(m,id)=>'@'+atName(id));
 function safeUrl(u){u=unesc(u);return /^https?:\/\/[^\s"'<>\\`]+$/i.test(u)?u:''}
 const mdLink=(u,label)=>`<a href="${esc(u)}" rel="noopener noreferrer" target="_blank">${label}</a>`;
-const MD_SRC='`([^`\\n]+)`|\\*\\*([^*\\n]+)\\*\\*|\\[([^\\[\\]\\n]+)\\]\\(([^)\\s]+)\\)|&lt;@[A-Za-z0-9_-]+&gt;|https?:\\/\\/(?:[^\\s<>"\'&]|&amp;)+';
-function inline(t){return String(t).replace(new RegExp(MD_SRC,'g'),(m,code,bold,label,href)=>{
+const MD_SRC='`([^`\\n]+)`|\\*\\*([^*\\n]+)\\*\\*|\\[([^\\[\\]\\n]+)\\]\\(([^)\\s]+)\\)|&lt;@([^\\s&]+)&gt;|https?:\\/\\/(?:[^\\s<>"\'&]|&amp;)+';
+function inline(t){return String(t).replace(new RegExp(MD_SRC,'g'),(m,code,bold,label,href,at)=>{
 if(code!==undefined)return '<code>'+code+'</code>';
 if(bold!==undefined)return '<strong>'+inline(bold)+'</strong>';
 if(label!==undefined){const u=safeUrl(href);return u?mdLink(u,label):m}
-if(m.startsWith('&lt;@'))return '<span class="mention">@某人</span>';
+if(at!==undefined)return '<span class="mention">@'+esc(atName(unesc(at)))+'</span>';
 const u=safeUrl(m);return u?mdLink(u,m):m})}
 const MD_MAX=20000;
 function readable(text){let s=String(text||'');if(s.length>MD_MAX)s=s.slice(0,MD_MAX)+'\n（内容太长，只显示前 2 万字）';const L=esc(s.replace(/\r/g,'')).split('\n');let out='',list=false;
@@ -3172,7 +3571,7 @@ const i=$('dmName');if(i)i.value=keep||''}
 async function saveDm(b){if(dmUI.scope==='legacy')return monitorError('请先选一项：不监听、只监听几个人，或监听全部私聊');const i=$('dmName');if(dmUI.scope==='some'&&i&&i.value.trim()){dmAdd();if(dmUI.err)return}if(dmUI.scope==='some'&&!dmUI.people.length){dmUI.err='请至少选一个人：输入名字后回车，或点「从最近的私聊里选」';return renderDm()}if(await monitorSave({dm:{scope:dmUI.scope,people:dmUI.scope==='some'?dmUI.people:[],mode:dmUI.mode==='draft'?'draft':'remind'}},b))dmSync()}
 let projView=null,projUI={};
 function projErr(id,t){const n=$(id||'projError');if(n)n.textContent=t||''}
-async function loadProjects(){try{projView=await api('/api/projects');if(!projView.projects)throw Error(projView.msg||'读取项目失败');$('projParallel').value=projView.max_parallel;renderProjects()}catch(e){projErr('projError',e.message||'读取项目失败')}}
+async function loadProjects(){try{projView=await api('/api/projects');if(!projView.projects)throw Error(projView.msg||'读取项目失败');$('projParallel').value=projView.max_parallel;renderProjects();if(!hookup||!hookupTries)loadHookup()}catch(e){projErr('projError',e.message||'读取项目失败')}}
 async function projPost(body,button,errId){projErr(errId,'');projErr('projError','');let old='';if(button){old=button.textContent;button.disabled=true;button.textContent='保存中…'}try{const r=await api('/api/projects',body);if(!r.ok)throw Error(r.msg||'保存失败');projView=r.view;projUI={};$('projParallel').value=projView.max_parallel;renderProjects();toast(r.msg);tick();return true}catch(e){projErr(errId||'projError',e.message||'保存失败');return false}finally{if(button){button.disabled=false;button.textContent=old}}}
 function saveParallel(b){projPost({action:'parallel',value:+$('projParallel').value},b)}
 async function createProject(b){const n=$('projNew').value.trim(),d=$('projDir').value.trim(),k=$('projPkg').value;if(!n&&!d)return projErr('projError','请填写项目名称');const body={action:'create',name:n};if(d)body.local_dir=d;else if(k)body.package=k;if(await projPost(body,b)){$('projNew').value='';$('projDir').value='';$('projPkg').value=''}}
@@ -3231,19 +3630,28 @@ else if(projUI.del===p.id)ui=`<div class="inl warn"><span>确定删除项目「$
 else if(projUI.edit===p.id)ui=`<div id="ed-${id}"></div>`;
 else if(projUI.clr===p.id)ui=`<div class="inl warn"><span>清除后，这个项目的提醒回到全局提醒机器人。确定？</span><button class="btn dp sm" onclick="clearBot('${id}',this)">确定清除</button><button class="btn sm" onclick="projHide()">取消</button></div>`;
 const imp=projUI.imp===p.id;
-return `<div class="proj-row ${pcc(p.color)}"><div class="prow-h"><b class="pchip">${esc(p.name)}</b><span class="tag t-gray">${p.groups.length} 个群</span>${muteTag(p.mute)}<span class="sp"></span><button class="btn sm" onclick="projEdit('handbook','${id}')">项目规则</button><button class="btn sm" onclick="projEdit('people','${id}')">人员表</button><button class="btn sm" onclick="projShow('ren','${id}')">改名</button><button class="btn sm" onclick="projShow('imp','${id}')">导入项目资料</button><button class="btn sm d" onclick="projShow('del','${id}')">删除项目</button></div>${ui}${p.dir_missing?`<div class="inl warn"><span>项目资料目录不存在：${esc(p.dir)}</span><button class="btn sm" onclick="projPost({action:'regen_dir',id:'${id}'},this,'pe-${id}')">重新生成空白模板</button></div>`:''}<div class="monitor-error pe" id="pe-${id}" role="alert"></div>${p.groups.map(g=>grp(g,p.id)).join('')||'<div class="monitor-hint" style="margin-top:6px">还没有群</div>'}
+return `<div class="proj-row ${pcc(p.color)}"><div class="prow-h"><b class="pchip">${esc(p.name)}</b><span class="tag t-gray">${p.groups.length} 个群</span>${muteTag(p.mute)}<span class="sp"></span><button class="btn sm" onclick="projEdit('handbook','${id}')">项目规则</button><button class="btn sm" onclick="projEdit('people','${id}')">人员表</button><button class="btn sm" onclick="projShow('ren','${id}')">改名</button><button class="btn sm d" onclick="projShow('del','${id}')">删除项目</button></div>${ui}${p.dir_missing?`<div class="inl warn"><span>项目资料目录不存在：${esc(p.dir)}</span><button class="btn sm" onclick="projPost({action:'regen_dir',id:'${id}'},this,'pe-${id}')">重新生成空白模板</button></div>`:''}<div class="monitor-error pe" id="pe-${id}" role="alert"></div>${p.groups.map(g=>grp(g,p.id)).join('')||'<div class="monitor-hint" style="margin-top:6px">还没有群</div>'}
 ${muteH(id,p.mute||[])}
 ${dirsH(id)}
 <details class="adv"><summary>这个项目单独的提醒机器人（选填）${p.webhook_set?' · 已设置':''}</summary><div class="monitor-hint" style="margin:6px 0">不填就用你原来的提醒群。填了以后，这个项目的提醒改发到这个机器人所在的群；那个群只用来看提醒，要操作（发送、不发、改写）请在操作台或原来的提醒群里做。</div><div class="fld"><label for="pw-${id}">机器人地址<small>钉钉群 → 机器人设置里的 Webhook 地址</small></label><input type="text" id="pw-${id}" placeholder="${p.webhook_set?'已设置 '+esc(p.webhook_tail)+'，要换再填':'https://…'}"></div><div class="fld"><label for="ps-${id}">加签密钥<small>机器人安全设置里「加签」那一串，SEC 开头</small></label><input type="password" id="ps-${id}" autocomplete="off" placeholder="${p.secret_set?'已设置 '+esc(p.secret_tail)+'（留空沿用）':'SEC…'}"></div><div class="inl"><button class="btn p sm" onclick="saveBot('${id}',this)">保存机器人</button>${p.webhook_set?`<button class="btn sm" onclick="projShow('clr','${id}')">清除机器人</button>`:''}</div></details>
-<details class="adv"><summary>高级信息</summary><div class="monitor-hint" style="margin-top:4px">项目文件夹：${esc(p.dir)}</div></details></div>`}).join('')+`<div class="proj-row"><div class="prow-h"><b>${projView.personal_groups.length?'还没归项目的群（个人）':'个人（不归项目）'}</b>${muteTag(pm)}</div><div class="monitor-error pe" id="pe-personal" role="alert"></div>${projView.personal_groups.map(g=>grp(g,'personal')).join('')}${muteH('personal',pm,'个人（不归项目）的提醒')}${dirsH('personal')}</div>`;renderEditor()}
+<details class="adv"${imp||projUI.adv===p.id?' open':''}><summary>高级</summary><div class="monitor-hint" style="margin-top:4px">项目资料目录：${esc(p.dir)}</div><div class="inl"><button class="btn sm" onclick="projShow('imp','${id}')">导入项目资料</button></div>${dirAddH(id)}</details></div>`}).join('')+`<div class="proj-row"><div class="prow-h"><b>${projView.personal_groups.length?'还没归项目的群（个人）':'个人（不归项目）'}</b>${muteTag(pm)}</div><div class="monitor-error pe" id="pe-personal" role="alert"></div>${projView.personal_groups.map(g=>grp(g,'personal')).join('')}${muteH('personal',pm,'个人（不归项目）的提醒')}${dirsH('personal')}<details class="adv"${projUI.adv==='personal'?' open':''}><summary>高级</summary>${dirAddH('personal')}</details></div>`;renderEditor();hookupH()}
 // 会话接入：项目在电脑上的文件夹（在这些文件夹里打开 Claude Code / Codex 会话，只看这个项目）
 const pdirs=id=>id==='personal'?(projView.personal_code_dirs||[]):((projView.projects.find(p=>p.id===id)||{}).code_dirs||[]);
 const psug=id=>(projView.dir_suggestions||[]).filter(x=>x.project===id);
 function dirsH(id){const ds=pdirs(id),sg=psug(id),cf=projUI.dirc===id;
-return `<details class="adv"${sg.length||cf?' open':''}><summary>这个项目在电脑上的文件夹（可选，可多个）${ds.length?' · '+ds.length+' 个':''}${sg.length?' · 有建议':''}</summary><div class="monitor-hint" style="margin:6px 0">在这些文件夹（含子文件夹）里打开 Claude Code / Codex 会话，就只看这个项目的待办和草稿。一个文件夹只能属于一个项目。</div>${ds.map((d,i)=>`<div class="pgrp"><span>${esc(d)}</span><button class="btn sm d" style="margin-left:auto" onclick="removeDir('${id}',${i},this)">移除</button></div>`).join('')}${sg.map((x,i)=>`<div class="pgrp"><span>建议绑定：${esc(x.path)}<small class="monitor-hint">（会话里在这里处理过本项目 ${x.count} 次）</small></span><button class="btn p sm" style="margin-left:auto" onclick="acceptDir('${id}',${i},this)">绑定</button><button class="btn sm" onclick="dismissDir('${id}',${i},this)">忽略</button></div>`).join('')}${cf?`<div class="inl warn"><span>${esc(projUI.dmsg)}</span><button class="btn dp sm" onclick="dirReplace('${id}',this)">改绑到这个项目</button><button class="btn sm" onclick="projHide()">取消</button></div>`:''}<div class="inl"><input type="text" id="pdir-${id}" placeholder="粘贴文件夹的完整路径" aria-label="添加文件夹" onkeydown="onEnter(event,()=>addDir('${id}',this.nextElementSibling))"><button class="btn sm" onclick="addDir('${id}',this)">添加</button></div></details>`}
+return `<div class="pdirs"><div class="monitor-hint" style="margin-top:8px">电脑上的文件夹${ds.length?'':'：还没有。在项目文件夹里打开 Claude Code / Codex，说「这个会话接管'+(id==='personal'?'':'这个项目')+'」或「把这个文件夹绑定到这个项目」，就会自动绑上'}</div>${ds.map((d,i)=>`<div class="pgrp"><span>${esc(d)}</span><button class="btn sm d" style="margin-left:auto" onclick="removeDir('${id}',${i},this)">移除</button></div>`).join('')}${sg.map((x,i)=>`<div class="pgrp"><span>建议绑定：${esc(x.path)}<small class="monitor-hint">（会话里在这里处理过本项目 ${x.count} 次）</small></span><button class="btn p sm" style="margin-left:auto" onclick="acceptDir('${id}',${i},this)">绑定</button><button class="btn sm" onclick="dismissDir('${id}',${i},this)">忽略</button></div>`).join('')}${cf?`<div class="inl warn"><span>${esc(projUI.dmsg)}</span><button class="btn dp sm" onclick="dirReplace('${id}',this)">改绑到这个项目</button><button class="btn sm" onclick="projHide()">取消</button></div>`:''}</div>`}
+// 高级：手动填文件夹路径。文件夹最上层有 工作手册.md / people.json、项目的还是空白模板时，绑定后自动用上
+const dirAddH=id=>`<div class="fld" style="margin-top:8px"><label for="pdir-${id}">手动添加文件夹<small>粘贴完整路径；在这个文件夹（含子文件夹）里打开会话只看这个项目</small></label><div class="inl" style="margin-top:0"><input type="text" id="pdir-${id}" placeholder="粘贴文件夹的完整路径" onkeydown="onEnter(event,()=>addDir('${id}',this.nextElementSibling))"><button class="btn sm" onclick="addDir('${id}',this)">添加</button></div></div>`;
+// 会话接入：Claude Code / Codex 登记没登记、「会话在等你批准」提醒开关（查命令在后台跑，页面不等）
+const HK_S={ok:'已接入',missing:'没装',off:'没接入',other:'接到了别的位置',unknown:'查不出'};let hookup=null,hookupTries=0;
+async function loadHookup(){try{hookup=await api('/api/hookup');hookupH();if(hookup.checking&&hookupTries++<10)setTimeout(loadHookup,3000)}catch(e){}}
+function hookupH(){const n=$('hookup');if(!n)return;if(!hookup){n.textContent='会话接入：检查中…';return}const C=hookup.clients||[],fix=C.some(c=>c.state==='off'||c.state==='other'),cl=C.find(c=>c.name==='Claude Code');
+n.innerHTML=`<div class="inl" style="margin-top:0;flex-wrap:wrap"><span>会话接入：${C.length?C.map(c=>esc(c.name)+' '+esc(HK_S[c.state]||c.state)).join(' · '):'检查中…'}</span>${fix?'<button class="btn sm" onclick="hookupConnect(this)">接入</button>':''}<label class="chk" style="margin:0"><input type="checkbox" ${hookup.approval_hook?'checked':''} ${cl&&cl.state==='missing'?'disabled':''} onchange="hookupApproval(this)"> 会话等你批准时，提醒群说一声（Claude Code）</label></div>`}
+async function hookupApproval(c){c.disabled=true;try{const r=await api('/api/projects',{action:'approval_hook',on:c.checked});hookup=r.hookup||hookup;toast(r.msg)}catch(e){c.checked=!c.checked;projErr('projError',e.message||'保存失败')}hookupH()}
+async function hookupConnect(b){b.disabled=true;b.textContent='接入中…';try{const r=await api('/api/projects',{action:'hookup_connect'});hookup=r.hookup||hookup;toast(r.msg)}catch(e){projErr('projError',e.message||'接入失败')}hookupH()}
 async function dirPost(body,b){const errId='pe-'+body.id;projErr(errId,'');try{const r=await api('/api/projects',body);projView=r.view;projUI={};renderProjects();toast(r.msg||'已保存')}catch(e){const m=e.message||'保存失败';if(!body.replace&&/已经绑定到/.test(m)){projUI={dirc:body.id,dpath:body.path,dmsg:m.split('；')[0]+'。要改绑到这个项目吗？'};return renderProjects()}projErr(errId,m)}}
 function dirReplace(id,b){projPost({action:'add_dir',id,path:projUI.dpath,replace:true},b,'pe-'+id)}
-function addDir(id,b){const v=$('pdir-'+id).value.trim();if(!v)return projErr('pe-'+id,'请粘贴文件夹的完整路径');dirPost({action:'add_dir',id,path:v},b)}
+function addDir(id,b){const v=$('pdir-'+id).value.trim();projUI.adv=id;if(!v)return projErr('pe-'+id,'请粘贴文件夹的完整路径');dirPost({action:'add_dir',id,path:v},b)}
 function removeDir(id,i,b){dirPost({action:'remove_dir',id,path:pdirs(id)[i]},b)}
 function acceptDir(id,i,b){dirPost({action:'accept_dir',id,path:psug(id)[i].path},b)}
 function dismissDir(id,i,b){dirPost({action:'dismiss_dir',id,path:psug(id)[i].path},b)}
@@ -3262,8 +3670,8 @@ let dfilter='all';
 
 // ---------- 待处理卡片：每张卡自带原消息、草稿和按钮 ----------
 function head(c){return `${av(c.who)}<span class="who">${esc(c.who)}</span><span>${esc(c.group||'私聊')}</span>${S&&S.multi_project&&projTab==='all'?`<span class="tag t-proj ${pcc(c.project_color)}">${esc(c.project_name||'')}</span>`:''}<span class="age${c.overdue?' late':''}" title="${esc(c.at)}">${rel(c.at)}</span>${c.overdue?'<span class="tag t-over">超时</span>':''}${c.sent?'<span class="tag t-ok">已回复过</span>':''}<span class="right"><span class="no">${esc(c.no)}</span></span>`}
-function meta(c){const x=c.commitment||{};let h='';
-if(c.sent)h+=`<div><b>已回复（${esc(c.sent_at||'')}）：</b>${esc(c.sent)}</div>`;
+function meta(c){const x=c.commitment||{};let h=c.by?`<div class="by"><small>${esc(c.by)}</small></div>`:'';
+if(c.sent)h+=`<div><b>已回复（${esc(c.sent_at||'')}）：</b>${esc(atText(c.sent))}</div>`;
 if(x.status)h+=`<div><b>执行进度：</b>${esc(execLabel(x.status))}${x.next_action?' · '+esc(x.next_action):''}</div>`;
 if(c.reason)h+=`<div><b>AI 判断：</b>${esc(c.reason)}</div>`;
 for(const q of (c.qa||[]))h+=`<div class="qa"><b>问 AI：</b>${esc(q['问'])}<div class="readable">${readable(q['答'])}</div></div>`;return h}
@@ -3301,7 +3709,7 @@ function toggleAsk(no){const u=U(no);u.ask=!u.ask;render();if(u.ask){const el=do
 async function toggleCtx(no){const u=U(no),el=document.querySelector(`.card[data-no="${CSS.escape(no)}"]`);if(!el)return;u.ctx=!u.ctx;const box=el.querySelector('.c-ctx');box.hidden=!u.ctx;render();if(!u.ctx)return;
 box.innerHTML='<div class="skeleton short"></div><div class="skeleton"></div><div class="skeleton"></div>';
 try{const t=await api('/api/thread?no='+encodeURIComponent(no)),c=findItem(no),src=c?c.text:'';
-box.innerHTML=t.map(m=>{const a=m.anchor||(!m.reply&&m.text&&src&&src.startsWith(String(m.text).slice(0,30)));return `<div class="m${a?' anchor':''}"${a?' data-a':''}><b>${esc(m.who)}</b><span class="t">${esc((m.time||'').slice(5,16))}</span>${esc(m.text)}</div>`}).join('')||'没有读到上下文';
+box.innerHTML=t.map(m=>{const a=m.anchor||(!m.reply&&m.text&&src&&src.startsWith(String(m.text).slice(0,30)));return `<div class="m${a?' anchor':''}"${a?' data-a':''}><b>${esc(m.who)}</b><span class="t">${esc((m.time||'').slice(5,16))}</span>${esc(atText(m.text))}</div>`}).join('')||'没有读到上下文';
 const a=box.querySelector('[data-a]');if(a)box.scrollTop=a.offsetTop-box.clientHeight/2}catch(e){box.textContent='读取失败：'+errText(e)}}
 function curText(no){if(convNo===no&&$('convTa'))return $('convTa').value;const el=document.querySelector(`.card[data-no="${CSS.escape(no)}"] textarea`);return el?el.value:(edits[no]??'')}
 function sendCard(no){const c=findItem(no);if(!c)return;const text=curText(no);if(!text.trim())return setStatus(no,'err','回复内容是空的');
@@ -3313,15 +3721,15 @@ function setStatus(no,kind,html){U(no).st=html?[kind,html]:null;render()}
 // ---------- 通知、已处理 ----------
 function noteCard(n,i){const id='n'+i+(n.notification_id||n.time||''),open=expanded.has(id),body=n.display_text||n.text||'';return `<article class="card note-card"><div class="c-head"><span class="who">${esc(String(n.title||'').replace(/^[^\w一-龥#]+/,''))}</span>${n.delivered===false?'<span class="tag t-red">钉钉没送达</span>':''}<span class="right"><span title="${esc(n.time)}">${rel(n.time)}</span></span></div><div class="c-msg readable${open?'':' clamp'}" style="font-size:14px">${readable(body)}</div>${isLong(body)?`<button class="link" onclick="toggleExp('${esc(id)}')">${open?'收起':'展开全文'}</button>`:''}</article>`}
 function doneCardH(d){const open=expanded.has('d'+d.no),det=doneCache.get(d.no);return `<article class="card k-done${convNo===d.no?' sel':''}${S&&S.multi_project?' pbar '+pcc(d.project_color):''}" tabindex="0" data-no="${esc(d.no)}" onclick="cardClick(event,'${d.no}')" onkeydown="if(event.key==='Enter'&&event.target===this)openConv('${d.no}')"><div class="c-head">${av(d.who)}<span class="who">${esc(d.who)}</span><span class="tag ${d.result==='已发送'?'t-ok':'t-gray'}">${esc(d.result)}</span>${d.commitment_status?`<span class="tag t-wait">${esc(execLabel(d.commitment_status))}</span>`:''}<span title="${esc(d.done)}">${rel(d.done)} 处理</span><span class="right"><span class="no">${esc(d.no)}</span></span></div>
-<div class="c-msg clamp" style="-webkit-line-clamp:2">${esc(d.what)}</div>${d.sent?`<div class="sent"><div class="l">已发出</div>${esc(d.sent)}</div>`:`<div class="c-meta"><div><b>处理说明：</b>${esc(d.why)}</div></div>`}
-${open?`<div class="c-meta">${det?`${det.group?`<div><b>群：</b>${esc(det.group)} · 收到 ${esc(det.at||'')}</div>`:''}<div><b>原消息：</b>${esc(det.text)}</div>${det.reason?`<div><b>AI 判断：</b>${esc(det.reason)}</div>`:''}${det.confirm?`<div><b>确认方式：</b>${esc(det.confirm)}${det.sent_at?' · '+esc(det.sent_at):''}</div>`:''}${(det.qa||[]).map(q=>`<div class="qa"><b>问 AI：</b>${esc(q['问'])}<div class="readable">${readable(q['答'])}</div></div>`).join('')}`:'<div>正在读取…</div>'}</div>`:''}</article>`}
+<div class="c-msg clamp" style="-webkit-line-clamp:2">${esc(atText(d.what))}</div>${d.sent?`<div class="sent"><div class="l">已发出</div>${esc(atText(d.sent))}</div>`:`<div class="c-meta"><div><b>处理说明：</b>${esc(d.why)}</div></div>`}
+${open?`<div class="c-meta">${det?`${det.group?`<div><b>群：</b>${esc(det.group)} · 收到 ${esc(det.at||'')}</div>`:''}<div><b>原消息：</b>${esc(atText(det.text))}</div>${det.reason?`<div><b>AI 判断：</b>${esc(det.reason)}</div>`:''}${det.confirm?`<div><b>确认方式：</b>${esc(det.confirm)}${det.sent_at?' · '+esc(det.sent_at):''}</div>`:''}${(det.qa||[]).map(q=>`<div class="qa"><b>问 AI：</b>${esc(q['问'])}<div class="readable">${readable(q['答'])}</div></div>`).join('')}`:'<div>正在读取…</div>'}</div>`:''}</article>`}
 async function toggleDone(no){const k='d'+no;if(expanded.has(k)){expanded.delete(k);return render()}expanded.add(k);render();if(!doneCache.has(no)){try{const d=await api('/api/done?no='+encodeURIComponent(no));if(d.no)doneCache.set(no,d)}catch(e){toast('读取失败：'+errText(e))}render()}}
 
 // ---------- 总渲染 ----------
 function render(){if(!S)return;renderProjTabs();setupUI();const s=S,J=pend('judge'),D=pend('send'),over=[...J,...D].filter(c=>c.overdue).length,o=s.owner||{},oq=(o.queued||0)+(o.running||0),N=s.notifications||[];
 const oj=J.filter(c=>c.overdue).length,od=D.filter(c=>c.overdue).length;
 // 顶栏信息与线上 / v1 一致：值守 · 监听 · 最近、要你判断、草稿待发、队列 · 处理中、今天已处理、本人 · 时间；外加「只看超时」
-setHTML($('pills'),`<button class="pill d-${s.duty}" onclick="openH()" title="${esc('点开按群看最近消息\n最近收到：'+(s.last_event_t||'无')+(s.last_event?'\n'+s.last_event:''))}"><span class="dot"></span><b>${esc(s.duty_text)}</b> · 监听 ${esc(s.listeners)}${s.last_event_t?' · 最近 '+esc(s.last_event_t):''}</button>`+
+setHTML($('pills'),`<button class="pill d-${s.duty}" onclick="openH()" title="${esc('点开按群看最近消息\n最近收到：'+(s.last_event_t||'无')+(s.last_event?'\n'+s.last_event:''))}"><span class="dot"></span><b>${esc(s.duty_text)}</b> · 监听 ${esc(s.listeners)}${s.last_event_t?' · 最近 '+esc(s.last_event_t):''}</button>`+(s.takeover||[]).map(t=>`<span class="pill" title="${esc('会话接管：'+t.cwd)}">${esc(t.name)} · 会话接管中（${esc(t.client)}，${t.beat_ago<60?'刚刚':Math.floor(t.beat_ago/60)+' 分钟前'}在线）</span>`).join('')+
 (oj?`<button class="pill hot" aria-pressed="${onlyOver}" onclick="toggleOver()" title="有 ${oj} 件超时，点一下只看超时的，再点取消">要你判断 <b>${J.length}</b> · ${oj} 超时</button>`:`<span class="pill">要你判断 <b>${J.length}</b></span>`)+
 (od?`<button class="pill hot" aria-pressed="${onlyOver}" onclick="toggleOver()" title="有 ${od} 件超时，点一下只看超时的，再点取消">草稿待发 <b>${D.length}</b> · ${od} 超时</button>`:`<span class="pill">草稿待发 <b>${D.length}</b></span>`)+
 `<span class="pill">队列 <b>${s.queue||0}</b> · 处理中 <b>${s.processing||0}</b></span>`+
@@ -3348,66 +3756,48 @@ async function rawPost(p,b){return api(p,b)}
 let wz={step:1,reach:0,view:null,busy:false};
 function wzErr(t){$('wzError').textContent=t||''}
 const wzReal=()=>((wz.view&&wz.view.projects)||[]).filter(p=>!p.placeholder);
-// 选的岗位全是职能岗位（行政 / 财务 / 人事 / 法务），而且还没有真实项目：跳过「选项目」，群归「个人」
-// 研发类和职能岗位都选了：这次加的群可以归项目，也可以归「个人」
-const wzMix=()=>{const F=(wz.view&&wz.view.function_roles)||[];return !wzFn()&&[...wz.roles].some(i=>F.includes(i))};
-const wzFn=()=>{const F=(wz.view&&wz.view.function_roles)||[];return !!wz.view&&!wz.custom.on&&wz.roles.size>0&&[...wz.roles].every(i=>F.includes(i))&&!wzReal().length};
-function wzNew(v,step){const real=v.projects.filter(p=>!p.placeholder),L=v.locked||{},lk=!!((L.roles||[]).length||L.custom_role||L.projects||L.notify),cr=v.custom_role||{};
-return {step:step,reach:step-1,roles:new Set(v.role_packages||[]),custom:{on:!!v.custom_role,name:cr.name||'',duty:cr.duty||''},nonProject:false,mode:((step===2&&!lk)||!real.length)?'new':'exist',pid:real.length?real[0].id:'',name:'',pkg:'',dir:'',advOpen:false,query:'',view:v,matches:[],picked:new Map(),gs:'at',gm:'draft',gk:'',gok:false,gp:'proj',busy:false,searched:false,
-lk:lk,dirs:'',add:{roles:[],project:'',groups:[]},gd:null,skipRoles:'',nm:'create',nq:'',nr:[],ns:false,np:null,ra:'',rk:'',rt:null,how:false}}
-async function openWizard(step){try{const v=await api('/api/wizard');if(!v.families)throw Error(v.msg||'读取失败');let n=step||1;if(n===3&&!v.projects.some(p=>!p.placeholder))n=2;
-wz=wzNew(v,n);if(n===2&&wzFn()){wz.step=3;wz.reach=2}wzErr('');if(!$('wizardDialog').open)$('wizardDialog').showModal();wzRender()}catch(e){toast('读取安装向导失败：'+(e.message||''))}}
+// 选的岗位全是职能岗位（行政 / 财务 / 人事 / 法务）：选群时每个群默认归「个人」（可以改成项目）
+const wzFn=()=>{const F=(wz.view&&wz.view.function_roles)||[];return !!wz.view&&!wz.custom.on&&wz.roles.size>0&&[...wz.roles].every(i=>F.includes(i))};
+function wzNew(v,step){const L=v.locked||{},lk=!!((L.roles||[]).length||L.custom_role||L.projects||L.notify),cr=v.custom_role||{};
+return {step:step,reach:step-1,roles:new Set(v.role_packages||[]),custom:{on:!!v.custom_role,name:cr.name||'',duty:cr.duty||''},nonProject:false,query:'',view:v,matches:[],picked:new Map(),gproj:new Map(),gs:'at',gm:'draft',gk:'',gok:false,busy:false,searched:false,
+lk:lk,add:{roles:[],projects:[],groups:[]},gd:null,skipRoles:'',nm:'create',nq:'',nr:[],ns:false,np:null,ra:'',rk:'',rt:null,how:false}}
+async function openWizard(step){try{const v=await api('/api/wizard');if(!v.families)throw Error(v.msg||'读取失败');const n=Math.min(Math.max(step||1,1),3);
+wz=wzNew(v,n);wzErr('');if(!$('wizardDialog').open)$('wizardDialog').showModal();wzRender()}catch(e){toast('读取安装向导失败：'+(e.message||''))}}
 async function resetKey(b,sure){const m=$('keyMsg');if(!sure){m.innerHTML='确定重置？旧链接会立即失效。 <button class="btn dp sm" onclick="resetKey(this,1)">确定重置</button>';return}
 b.disabled=true;try{const r=await api('/api/console/reset_key',{});K=r.key;try{sessionStorage.setItem('qa-k',K)}catch(e){}m.textContent=r.msg+' '+r.url;toast('已重置访问密钥')}catch(e){m.textContent='重置失败：'+errText(e)}finally{b.disabled=false}}
 function reopenWizard(){$('monitorDialog').close();openWizard(wzFirst())}
 function openSetup(){openWizard(wzFirst())}
-async function wzClose(dismiss=true){if(wz.step===5)return wzFinish();if(dismiss){try{await api('/api/wizard',{action:'dismiss'})}catch(e){}toast('已先关掉。想再打开：点右上角「安装向导」')}$('wizardDialog').close();tick()}
+async function wzClose(dismiss=true){if(wz.step===4)return wzFinish();if(dismiss){try{await api('/api/wizard',{action:'dismiss'})}catch(e){}toast('已先关掉。想再打开：点右上角「安装向导」')}$('wizardDialog').close();tick()}
 function wzBusy(on,label){wz.busy=on;const d=$('wizardDialog');d.querySelectorAll('.wfoot button,.wsteps button,#wzSearchBtn,#wzNSearchBtn,#wzRobotBtn').forEach(b=>{if(on){b.dataset.t=b.textContent;b.disabled=true}else{b.disabled=false}});const p=d.querySelector('.wfoot .p');if(p){if(on)p.textContent=label||'保存中…';else if(p.dataset.t)p.textContent=p.dataset.t}}
-function wzGo(n){if(wz.busy||wz.step===5||n>wz.reach+1||n<1||(n===2&&wzFn()))return;wzErr('');wz.step=n;wzRender()}
-function wzBack(){wzGo(wz.step===3&&wzFn()?1:wz.step-1)}
+function wzGo(n){if(wz.busy||wz.step===4||n>wz.reach+1||n<1)return;wzErr('');wz.step=n;wzRender()}
+function wzBack(){wzGo(wz.step-1)}
 function wzFinish(){$('wizardDialog').close();tick()}
 function wzJump(n){if(wz.busy)return;wzErr('');wz.step=n;wz.reach=Math.max(wz.reach,n-1);wzRender()}
-function wzToDone(){wz.busy=false;wz.reach=Math.max(wz.reach,4);wz.step=5;wzRender()}
+function wzToDone(){wz.busy=false;wz.reach=Math.max(wz.reach,3);wz.step=4;wzRender()}
 function wzMissing(){const v=wz.view||{},r=v.ready||{name:true,robot:true},n=v.notify||{bound:true,robot:true},m=[];if(!r.name)m.push({t:'助手还不知道你是谁（姓名和钉钉身份）。请按部署文档，让 AI 助手完成「配置」这一步；配好后助手自动开始监听。'});
-if(!n.bound)m.push({t:'还没有设置提醒群：现在只能在操作台里看，钉钉里收不到提醒，也不能在钉钉里回指令。',step:4});else if(!n.robot)m.push({t:'还没有配提醒机器人（必须配）：现在只能在操作台里看，钉钉里收不到提醒，也不能在钉钉里回指令。',step:4});return m}
+if(!n.bound)m.push({t:'还没有设置提醒群：现在只能在操作台里看，钉钉里收不到提醒，也不能在钉钉里回指令。',step:3});else if(!n.robot)m.push({t:'还没有配提醒机器人（必须配）：现在只能在操作台里看，钉钉里收不到提醒，也不能在钉钉里回指令。',step:3});return m}
 function wzRN(){const m={};(wz.view.families||[]).forEach(f=>f.roles.forEach(r=>{m[r.id]=r.name}));(wz.view.legacy_roles||[]).forEach(r=>{m[r.id]=r.name});return m}
 function wzRoleNames(){const m=wzRN();return [...wz.roles].map(i=>m[i]||i).concat(wz.custom.on&&wz.custom.name.trim()?[wz.custom.name.trim()]:[]).join('、')}
-function wzSteps(){const L=['选岗位','选项目','选群','提醒群'];$('wzSteps').innerHTML=L.map((t,i)=>{const n=i+1,done=n<wz.step||(n<=wz.reach&&n!==wz.step),cur=n===wz.step;if(n===2&&wzFn())return `<li><button class="wstep" tabindex="-1" disabled title="行政、财务、人事、法务不属于具体项目，这一步自动跳过"><i>–</i>选项目（职能岗位不需要）</button></li>`;return `<li><button class="wstep ${cur?'cur':done?'done':''}" ${done?`onclick="wzGo(${n})"`:'tabindex="-1"'} ${cur?'aria-current="step"':''}><i>${done?'✓':n}</i>${t}</button></li>`}).join('')}
+function wzSteps(){const L=['选岗位','选群','提醒群'];$('wzSteps').innerHTML=L.map((t,i)=>{const n=i+1,done=n<wz.step||(n<=wz.reach&&n!==wz.step),cur=n===wz.step;return `<li><button class="wstep ${cur?'cur':done?'done':''}" ${done?`onclick="wzGo(${n})"`:'tabindex="-1"'} ${cur?'aria-current="step"':''}><i>${done?'✓':n}</i>${t}</button></li>`}).join('')}
 const WZ_LK='<div class="ed-sum" style="margin:0 0 10px">你已经设置过了。已设置的内容在这里不能修改，只能继续添加岗位、项目和监听群。要调整已有的群、项目或人员表，请到「监听设置」。</div>';
 const WZ_TAG=' <span class="tag t-ok" style="margin-left:6px">已设置</span>';
 const WZ_H=t=>`<div class="wdone-h2" style="margin:14px 0 6px">${t}</div>`;
-const wzBlock=()=>{const n=(wz.view&&wz.view.notify)||{};return wz.step===4&&!!n.bound&&(!n.robot||!!wz.rnew)};
+const wzBlock=()=>{const n=(wz.view&&wz.view.notify)||{};return wz.step===3&&!!n.bound&&(!n.robot||!!wz.rnew)};
 // 首次安装验收（12-02）：dws 没装 / 没登录分开说；读不到本人钉钉用户 ID 时可以手填
-function wzDwsBox(){const d=wz.view&&wz.view.dws;return d&&(d.state==='missing'||d.state==='login')&&wz.step<5?`<div class="warnbox" role="alert" style="margin:0 0 10px">${esc(d.msg)}</div>`:''}
+function wzDwsBox(){const d=wz.view&&wz.view.dws;return d&&(d.state==='missing'||d.state==='login')&&wz.step<4?`<div class="warnbox" role="alert" style="margin:0 0 10px">${esc(d.msg)}</div>`:''}
 function wzRoleBox(){return wz.view&&wz.view.role_block_missing?'<div class="ed-box" style="margin:0 0 10px">角色.md 里没有向导的岗位段落。 <button class="btn sm" onclick="wzRoleFill(this)">点这里补上</button></div>':''}
 async function wzRoleFill(b){b.disabled=true;try{const r=await api('/api/wizard',{action:'role_block'});wz.view=r.view||wz.view;toast('已补上岗位段落')}catch(e){wzErr(e.message||'补写失败')}wzRender()}
 function wzIdBox(){const v=wz.view||{},i=v.identity;if(!i||!i.problem)return '';return `<div class="ed-box" style="margin:0 0 10px"><div class="monitor-hint">${esc(i.problem)}</div>${v.my_name?'':`<div class="fld"><label for="wzMe">你在钉钉里的名字</label><input type="text" id="wzMe" maxlength="40"></div>`}<div class="fld"><label for="wzUid">钉钉用户 ID<small>选填；终端运行 dws contact user get-self 能看到 userId</small></label><input type="text" id="wzUid" maxlength="64" autocomplete="off"></div><div class="inl"><button class="btn sm" onclick="wzSaveId(this)">保存</button></div></div>`}
 async function wzSaveId(b){const n=$('wzMe'),u=$('wzUid'),body={action:'identity'};if(n&&n.value.trim())body.name=n.value.trim();if(u&&u.value.trim())body.user_id=u.value.trim();if(!body.name&&!body.user_id)return wzErr('请先填写名字或钉钉用户 ID');b.disabled=true;try{const r=await api('/api/wizard',body);wz.view={...r.view,identity:r.identity,dws:wz.view.dws};wzErr('');toast('已保存')}catch(e){wzErr(e.message||'保存失败')}b.disabled=false;wzRender()}
-function wzRender(){const v=wz.view;wzSteps();const b=$('wzBody'),f=$('wzFoot');let main='',back=wz.step>1&&wz.step<5?'<button class="btn" onclick="wzBack()">上一步</button>':'';const box=(wz.lk&&v.complete&&wz.step<5?WZ_LK:'')+wzDwsBox()+(wz.step===1?wzIdBox()+wzRoleBox():'');
+function wzRender(){const v=wz.view;wzSteps();const b=$('wzBody'),f=$('wzFoot');let main='',back=wz.step>1&&wz.step<4?'<button class="btn" onclick="wzBack()">上一步</button>':'';const box=(wz.lk&&v.complete&&wz.step<4?WZ_LK:'')+wzDwsBox()+(wz.step===1?wzIdBox()+wzRoleBox():'');
 if(wz.step===1){const cu=wz.custom,L=v.locked||{},have=L.roles||[],hasLk=have.length||L.custom_role,newIds=[...wz.roles].filter(i=>!have.includes(i)),newCu=cu.on&&!L.custom_role;main=hasLk&&!newIds.length&&!newCu&&!wz.nonProject?'下一步（不加岗位）':'下一步';
 const legacy=(v.legacy_roles||[]).map(r=>`<div class="fam"><label class="chk"><input type="checkbox" checked disabled> ${esc(r.name)}${WZ_TAG}</label></div>`).join('');
 const custom=L.custom_role?`<div class="fam"><label class="chk"><input type="checkbox" checked disabled> 其他岗位：${esc(L.custom_role.name)}${WZ_TAG}</label>${L.custom_role.duty?`<div class="monitor-hint" style="padding-left:10px">负责：${esc(L.custom_role.duty)}</div>`:''}</div>`:
 `<div class="fam"><label class="chk"><input type="checkbox" id="wzCustomOn" ${cu.on?'checked':''} onchange="wzCustomToggle(this.checked)"> 其他岗位（上面没有我的岗位）</label>${cu.on?`<div class="fld" style="margin-left:10px"><label for="wzCName">岗位名称<small>必填</small></label><input type="text" id="wzCName" maxlength="20" placeholder="例如：数据分析" value="${esc(cu.name)}" oninput="wz.custom.name=this.value"></div><div class="fld" style="margin-left:10px"><label for="wzCDuty">主要负责什么<small>选填</small></label><textarea id="wzCDuty" maxlength="200" placeholder="例如：负责数据报表和埋点，回答指标口径的问题" oninput="wz.custom.duty=this.value">${esc(cu.duty)}</textarea><div class="monitor-hint">写得越具体，助手越清楚哪些消息和你有关</div></div>`:''}</div>`;
 b.innerHTML=box+`<p class="wlead">${hasLk?'先告诉助手你的岗位（可多选）。已设置的岗位不能改，可以再加。':'先告诉助手你的岗位（可多选）。'}它靠这个判断群里哪些消息和你有关、哪些可以直接答、哪些必须交给你。</p>`+v.families.map(f=>`<div class="fam"><b>${esc(f.family)}</b><div class="g2">`+f.roles.map(r=>{const lkd=have.includes(r.id);return `<label class="chk"><input type="checkbox" ${wz.roles.has(r.id)||lkd?'checked':''} ${lkd?'disabled':''} onchange="wzToggle('${esc(r.id)}',this.checked)"> ${esc(r.name)}${lkd?WZ_TAG:''}</label>`}).join('')+`</div></div>`).join('')+legacy+custom}
-else if(wz.step===2){main='下一步';const real=wzReal(),pk=v.packages||[];
-const SUB1='公司已整理好这个项目的规则和人员表，选了就能用',SUB2='先用空白的规则和人员表，之后在「监听设置 → 项目」里补';
-const rc=(val,label,sub)=>`<label class="rad cd"><input type="radio" name="wzpk" value="${esc(val)}" ${wz.pkg===val?'checked':''} onchange="wzPickPkg(this.value)"><span><b>${label}</b><small>${sub}</small></span></label>`;
-const nameF=id=>`<div class="fld"><label for="${id}">项目名称</label><input type="text" id="${id}" maxlength="40" placeholder="例如：项目" value="${esc(wz.name)}" oninput="wz.name=this.value"></div>`;
-const lead=wz.lk&&real.length?'<p class="wlead">已有的项目不能在这里改。选一个项目往里加群，或者新建一个项目。</p>':'<p class="wlead">助手按项目分开管理：每个项目有自己的规则、人员表和群。先告诉它你在哪个项目。</p>';
-const pick=!wz.lk&&real.length?`<div class="fld"><div class="rrow" role="radiogroup" aria-label="项目来源"><label class="rad"><input type="radio" name="wzmode" value="exist" ${wz.mode==='exist'?'checked':''} onchange="wzMode('exist')"> 用已有项目</label><label class="rad"><input type="radio" name="wzmode" value="new" ${wz.mode==='new'?'checked':''} onchange="wzMode('new')"> 新建项目</label></div></div>`:'';
-const pc=(val,label,sub)=>`<label class="rad cd"><input type="radio" name="wzpj" value="${esc(val)}" ${(wz.mode==='new'?'__new':wz.pid)===val?'checked':''} onchange="wzPickProj(this.value)"><span><b>${label}</b><small>${sub}</small></span></label>`;
-const cards=wz.lk&&real.length?`<div class="fld"><div class="rcs" role="radiogroup" aria-label="选择要加群的项目">${real.map(p=>pc(p.id,esc(p.name),p.groups?'已有 '+p.groups+' 个监听群':'还没有监听群')).join('')}${pc('__new','新建一个项目','规则和人员表另外建')}</div></div>`:'';
-let body='';
-if(wz.mode==='exist'&&!wz.lk)body=`<div class="fld"><label for="wzProj">选择项目</label><select id="wzProj" onchange="wz.pid=this.value">${real.map(p=>`<option value="${esc(p.id)}"${p.id===wz.pid?' selected':''}>${esc(p.name)}</option>`).join('')}</select></div>`;
-else if(wz.mode==='new'){const own=!pk.length||wz.pkg==='__own';
-body=(pk.length?`<div class="fld"><div class="rcs" role="radiogroup" aria-label="选择你的项目">${pk.map(p=>rc(p.id,esc(p.name),SUB1)).join('')}${rc('__own','我的项目不在上面',SUB2)}</div></div>`:'')+(own?nameF('wzName'):'')+(pk.length?'':`<div class="monitor-hint" style="margin-top:6px">${SUB2}</div>`)+
-`<details class="adv"${wz.advOpen||wz.dir?' open':''} ontoggle="wz.advOpen=this.open"><summary>高级：同事发给我一个项目资料文件夹</summary><div class="fld"><label for="wzDir">文件夹位置<small>里面要有 工作手册.md 和 people.json；项目名称不填就用资料里的名字</small></label><input type="text" id="wzDir" value="${esc(wz.dir)}" oninput="wz.dir=this.value"></div>${own?'':nameF('wzName2')}</details>`}
-const dirsF=`<div class="fld"><label for="wzDirs">这个项目在电脑上的文件夹（可选，可多个）<small>每行一个完整路径；在这些文件夹里打开 Claude Code / Codex 会话，只看这个项目的待办。不填不影响下一步</small></label><textarea id="wzDirs" rows="2" oninput="wz.dirs=this.value">${esc(wz.dirs||'')}</textarea></div>`;
-b.innerHTML=box+lead+pick+cards+body+dirsF}
-else if(wz.step===3){main=wz.picked.size?'下一步':'下一步（先不加群）';const fn=wzFn(),pj=fn?{}:v.projects.find(p=>p.id===wz.pid)||{},pn=pj.name||'',gn=pj.group_names||[];
-const own=wzMix()?`<div class="fld"><div class="q-h">这次加的群归到</div><div class="rrow" role="radiogroup" aria-label="这次加的群归到"><label class="rad"><input type="radio" name="wzgp" value="proj" ${wz.gp!=='personal'?'checked':''} onchange="wz.gp=this.value"> 项目「${esc(pn)}」</label><label class="rad"><input type="radio" name="wzgp" value="personal" ${wz.gp==='personal'?'checked':''} onchange="wz.gp=this.value"> 个人（行政 / 财务等职能工作的群）</label></div></div>`:'';
-b.innerHTML=box+`<p class="wlead">${fn?'选要监听的群。你的岗位不属于具体项目，这些群会归在「个人」下。':'给项目「'+esc(pn)+'」选要监听的群。'}可以搜几次、勾几个；不选也行，以后在「监听设置」里加。</p>${own}${gn.length?`<div class="monitor-hint" style="margin-top:8px">已在监听：${esc(gn.join('、'))}</div>`:''}<div class="fld"><label for="wzQuery">搜索钉钉群</label><div class="askrow"><input type="text" id="wzQuery" maxlength="100" placeholder="输入群名关键词" value="${esc(wz.query)}" oninput="wz.query=this.value"><button class="btn" id="wzSearchBtn" onclick="wzSearch()">搜索</button></div></div><div id="wzHint" class="monitor-hint" style="margin-top:6px"></div><div class="wlist" id="wzResults"></div><div class="picked" id="wzPicked"></div>${v.has_groups?'<div class="monitor-hint" style="margin-top:10px">下面选的处理方式只对这次新加的群生效，已有的群不变。</div>':''}${handlingH('wz',wz.gs,wz.gm,'wz',true,wz.gk,wz.gok)}`;wzList()}
-else if(wz.step===4){const n=v.notify||{};let p1,p2='';
+else if(wz.step===2){main=wz.picked.size?'下一步':'下一步（先不加群）';
+b.innerHTML=box+`<p class="wlead">选要监听的群，每个群选好归哪个项目：默认新建一个和群同名的项目，也可以归到已有项目或「个人」。可以搜几次、勾几个；不选也行，以后在「监听设置」里加。</p><div class="fld"><label for="wzQuery">搜索钉钉群</label><div class="askrow"><input type="text" id="wzQuery" maxlength="100" placeholder="输入群名关键词" value="${esc(wz.query)}" oninput="wz.query=this.value"><button class="btn" id="wzSearchBtn" onclick="wzSearch()">搜索</button></div></div><div id="wzHint" class="monitor-hint" style="margin-top:6px"></div><div class="wlist" id="wzResults"></div><div class="picked" id="wzPicked"></div>${v.has_groups?'<div class="monitor-hint" style="margin-top:10px">下面选的处理方式只对这次新加的群生效，已有的群不变。</div>':''}${handlingH('wz',wz.gs,wz.gm,'wz',true,wz.gk,wz.gok)}`;wzList()}
+else if(wz.step===3){const n=v.notify||{};let p1,p2='';
 if(n.bound){main='下一步';p1=WZ_H('① 提醒群')+`<div>已绑定提醒群：${esc(n.name||'提醒群')}${WZ_TAG}</div><div class="monitor-hint" style="margin-top:6px">要换提醒群：在助手安装目录运行 python3 agent.py setup-notify --group 新群名 --webhook 新机器人地址 --secret 新加签密钥（Windows 用 python）。</div>`;
 const rt=wz.rt;if(rt&&rt.g===false)wz.rnew=true;const res=rt?(rt.g===false?'<div class="warnbox">测试提醒发出去了，但没出现在提醒群里：这个机器人可能建在了别的群。请到提醒群里重新添加机器人，把新的机器人地址和加签密钥填到上面。</div>':rt.g===true?'<div class="monitor-hint" style="margin-top:8px;color:var(--green)">测试提醒已发出，在提醒群里看到了。</div>':'<div class="monitor-hint" style="margin-top:8px">测试提醒已发出。请到提醒群里看一眼有没有收到。</div>'):'';
 p2=WZ_H('② 提醒机器人')+(n.robot&&!wz.rnew?`<div class="inl" style="margin-top:0"><span>提醒机器人：已配置</span><button class="btn sm" id="wzRobotBtn" onclick="wzRobot()">发一条测试提醒</button><button class="btn sm g" onclick="wz.rnew=true;wz.rt=null;wzRender()">换一个机器人</button></div>`:
@@ -3417,25 +3807,27 @@ p1=WZ_H('① 提醒群')+`<div class="rcs" role="radiogroup" aria-label="提醒�
 (wz.nm==='existing'?`<div class="fld"><label for="wzNQuery">搜索你的提醒群</label><div class="askrow"><input type="text" id="wzNQuery" maxlength="100" placeholder="输入群名关键词" value="${esc(wz.nq)}" oninput="wz.nq=this.value"><button class="btn" id="wzNSearchBtn" onclick="wzNSearch()">搜索</button></div></div><div id="wzNHint" class="monitor-hint" style="margin-top:6px"></div><div class="wlist" id="wzNResults"></div><div class="picked" id="wzNPicked"></div>`:'')}
 b.innerHTML=box+`<p class="wlead">提醒群是只有你自己的群。助手把需要你处理的事发到这里，你也在这里回「#编号 可以发送」这类指令。不要用有同事在的群，更不要用上一步选的监听群。</p>`+p1+p2;if(wz.nm==='existing'&&!n.bound)wzNList()}
 else{const n=v.notify||{},g=wz.gd||{},ad=wz.add,miss=wzMissing(),lst=[];
-const grp=ad.groups.length||g.names&&g.names.length?`<li><b>${wz.lk?'新加的监听群':'监听的群'}：</b>${esc((wz.lk?ad.groups:g.names||[]).join('、'))}（${esc(g.mode||'')}）${wzFn()?'，这些群归在「个人」下':''}</li>${g.send?`<li><b>处理方式：</b>${esc(g.send)}</li>`:''}${wzFn()?'':g.pl?'<li><b>人员表：</b>助手正在从你选的群里读取成员。稍后到「监听设置 → 项目 → 人员表」给每个人补上角色和负责什么。</li>':'<li><b>人员表：</b>这个项目已有人员表，没有改动。到「监听设置 → 项目 → 人员表」核对；点「从群里读取成员」可以把群里的新成员补进来。</li>'}`:'';
-let top;if(wz.lk){const any=ad.roles.length||ad.project||ad.groups.length;top=`<div class="wdone-h2">${any?'已添加':'没有新增内容'}</div>`+(any?`<ul>${ad.roles.length?`<li><b>岗位：</b>${esc(ad.roles.join('、'))}</li>`:''}${ad.project?`<li><b>项目：</b>${esc(ad.project)}</li>`:''}${grp}</ul>`:'')}
-else{const pn=wz.skipRoles?'':(v.projects.find(p=>p.id===wz.pid)||{}).name||'';top=`<ul><li><b>岗位：</b>${esc(wz.skipRoles||wzRoleNames()||'（没选）')}</li>${wzFn()?'<li><b>项目：</b>不需要（职能岗位）；监听的群归在「个人」下</li>':pn?`<li><b>项目：</b>${esc(pn)}</li>`:''}${(pn||wzFn())&&!(g.names&&g.names.length)?'<li><b>监听的群：</b>还没加，以后在「监听设置」里加</li>':''}${grp}</ul>`}
+const grp=ad.groups.length||g.names&&g.names.length?`<li><b>${wz.lk?'新加的监听群':'监听的群'}：</b>${esc((g.rows&&g.rows.length?g.rows:wz.lk?ad.groups:g.names||[]).join('、'))}（${esc(g.mode||'')}）</li>${g.send?`<li><b>处理方式：</b>${esc(g.send)}</li>`:''}${g.pl?'<li><b>人员表：</b>助手正在从你选的群里读取成员。稍后到「监听设置 → 项目 → 人员表」给每个人补上角色和负责什么。</li>':''}`:'';
+const made=ad.projects.length?`<li><b>新建的项目：</b>${esc(ad.projects.join('、'))}</li>`:'';
+let top;if(wz.lk){const any=ad.roles.length||ad.projects.length||ad.groups.length;top=`<div class="wdone-h2">${any?'已添加':'没有新增内容'}</div>`+(any?`<ul>${ad.roles.length?`<li><b>岗位：</b>${esc(ad.roles.join('、'))}</li>`:''}${made}${grp}</ul>`:'')}
+else{top=`<ul><li><b>岗位：</b>${esc(wz.skipRoles||wzRoleNames()||'（没选）')}</li>${made}${!(g.names&&g.names.length)?'<li><b>监听的群：</b>还没加，以后在「监听设置」里加</li>':''}${grp}</ul>`}
 const hasGroups=g.names&&g.names.length,liveN=((S&&S.groups)||[]).length;
 b.innerHTML=`<div class="wdone"><div class="wdone-h">${miss.length?'已保存，还有内容没设置完':'✅ 设置好了'}</div>${top}<div class="wdone-h2">提醒</div><ul><li><b>提醒群：</b>${n.bound?esc(n.name||'提醒群'):'还没设置'}</li><li><b>提醒机器人：</b>${!n.robot?'还没配置':wz.rt&&wz.rt.g==null?'已保存，未能核对是否在提醒群，请到提醒群确认收到测试提醒':wz.rt&&wz.rt.g===true?'已接通':'已配置'}</li></ul>${miss.length?`<div class="wdone-warn"><b>还差一步，助手才能开始工作：</b><ul>${miss.map(x=>`<li>${esc(x.t)}${x.step?` <button class="btn sm" onclick="wzJump(${x.step})">去设置提醒</button>`:''}</li>`).join('')}</ul></div>`:''}<div class="wdone-h2">接下来</div><ul>${hasGroups?'<li>群里有人找你时，要你判断的消息和写好的草稿会出现在操作台的三栏里；'+(g.auto?'你开了'+esc((g.send||'').split('（')[0])+'，符合条件的回复助手会直接发出，并提醒你发了什么。':'助手不会自己往群里发消息。')+'</li>':liveN?'<li>已有 '+liveN+' 个群在监听，这次没有新加群；群里有人找你时，要你判断的消息和草稿会出现在操作台的三栏里。要再加群，点右上角「安装向导」或「监听设置」。</li>':'<li>要监听的群，请点右上角「安装向导」或「监听设置」添加，助手才会开始工作。</li>'}${wzFn()?'':'<li>项目的规则和人员表如果是现成的，请到「监听设置」→ 项目 里核对、补全，助手才判断得准。</li>'}<li>还可以让助手留意私聊：到「监听设置 → 私聊」里打开。</li><li>想再加岗位、项目或群：点右上角「安装向导」。</li></ul></div>`;
 f.innerHTML='<span class="sp"></span><button class="btn p" onclick="wzFinish()">开始使用</button>';$('wzSteps').querySelectorAll('button').forEach(x=>{x.disabled=true});setTimeout(()=>{const p=f.querySelector('.p');if(p)p.focus()},30);return}
 f.innerHTML=back+'<span class="sp"></span><button class="btn p" onclick="wzNext()"'+(wzBlock()?' disabled title="先把提醒机器人配好并发出测试提醒"':'')+'>'+main+'</button>';wzFocus()}
-function wzFocus(){setTimeout(()=>{const B=$('wzBody'),n=(wz.view&&wz.view.notify)||{};let t;if(wz.step===1)t=B.querySelector('input[type=checkbox]:not(:disabled)');else if(wz.step===2)t=wz.mode==='new'?($('wzName')||B.querySelector('input[name=wzpk]')):(wz.lk?B.querySelector('input[name=wzpj]:checked'):$('wzProj'));else if(wz.step===3)t=$('wzQuery');else t=n.bound?(n.robot?null:$('wzRAddr')):(wz.nm==='existing'?$('wzNQuery'):B.querySelector('input[name=wznm]:checked'));if(t)t.focus()},30)}
-function wzMode(m){wz.mode=m;wzRender()}
-function wzPickProj(v){if(v==='__new')wz.mode='new';else{wz.mode='exist';wz.pid=v}wzRender()}
-function wzPickPkg(id){wz.pkg=id;wzRender()}
+function wzFocus(){setTimeout(()=>{const B=$('wzBody'),n=(wz.view&&wz.view.notify)||{};let t;if(wz.step===1)t=B.querySelector('input[type=checkbox]:not(:disabled)');else if(wz.step===2)t=$('wzQuery');else t=n.bound?(n.robot?null:$('wzRAddr')):(wz.nm==='existing'?$('wzNQuery'):B.querySelector('input[name=wznm]:checked'));if(t)t.focus()},30)}
 function wzNM(m){wz.nm=m;wzErr('');wzRender()}
 function wzCustomToggle(on){wz.custom.on=on;wzRender();setTimeout(()=>{const t=on?$('wzCName'):$('wzCustomOn');if(t)t.focus()},50)}
 function wzToggle(id,on){on?wz.roles.add(id):wz.roles.delete(id);wzRender();const c=[...$('wzBody').querySelectorAll('input[type=checkbox]')].find(x=>(x.getAttribute('onchange')||'').includes("'"+id+"'"));if(c)c.focus()}
 function wzList(){const r=$('wzResults');if(!r)return;r.innerHTML=wz.matches.map((g,i)=>`<label class="grow"><input type="checkbox" ${wz.picked.has(g.cid)?'checked':''} ${g.existing?'disabled':''} onchange="wzPick(${i},this.checked)"><span class="gname">${esc(g.name)}</span>${g.members!=null?`<span class="monitor-hint">${esc(g.members)} 人</span>`:''}${g.existing?'<span class="tag t-ok">已在监听</span>':''}</label>`).join('');
-$('wzPicked').innerHTML=[...wz.picked.values()].map(g=>`<span class="tag t-blue">${esc(g.name)}<button aria-label="取消选择" onclick="wzUnpick('${esc(g.cid)}')">×</button></span>`).join('');
-$('wzHint').textContent=wz.searched&&!wz.matches.length?'没有搜到群，换个关键词试试。':wz.matches.length?'勾选要监听的群：':'';const p=$('wzFoot').querySelector('.p');if(p&&wz.step===3)p.textContent=wz.picked.size?'下一步（'+wz.picked.size+' 个群）':'下一步（先不加群）'}
-function wzPick(i,on){const g=wz.matches[i];on?wz.picked.set(g.cid,g):wz.picked.delete(g.cid);wzList()}
-function wzUnpick(cid){wz.picked.delete(cid);wzList()}
+$('wzPicked').innerHTML=[...wz.picked.values()].map(g=>`<div class="pgrp"><span class="gname">${esc(g.name)}</span><small class="monitor-hint" style="margin-left:auto;margin-right:8px">归到</small><select aria-label="${esc(g.name)} 归到哪个项目" onchange="wz.gproj.set('${esc(g.cid)}',this.value)">${wzPOpts(g)}</select><button class="btn sm g" aria-label="取消选择" onclick="wzUnpick('${esc(g.cid)}')">×</button></div>`).join('');
+$('wzHint').textContent=wz.searched&&!wz.matches.length?'没有搜到群，换个关键词试试。':wz.matches.length?'勾选要监听的群：':'';const p=$('wzFoot').querySelector('.p');if(p&&wz.step===2)p.textContent=wz.picked.size?'下一步（'+wz.picked.size+' 个群）':'下一步（先不加群）'}
+// 每个群归哪个项目：默认新建同名项目（已有同名项目就用它）；职能岗位默认「个人」
+const wzPName=g=>g.project_name||g.name;
+function wzPDef(g){if(wzFn())return 'personal';const same=wzReal().find(p=>p.name===wzPName(g));return same?same.id:'new'}
+function wzPOpts(g){const nm=wzPName(g),same=wzReal().some(p=>p.name===nm),cur=wz.gproj.get(g.cid)||wzPDef(g);return (same?'':`<option value="new"${cur==='new'?' selected':''}>新建同名项目「${esc(nm)}」</option>`)+wzReal().map(p=>`<option value="${esc(p.id)}"${cur===p.id?' selected':''}>${esc(p.name)}</option>`).join('')+`<option value="personal"${cur==='personal'?' selected':''}>个人（不归项目）</option>`}
+function wzPick(i,on){const g=wz.matches[i];if(on){wz.picked.set(g.cid,g);wz.gproj.set(g.cid,wzPDef(g))}else{wz.picked.delete(g.cid);wz.gproj.delete(g.cid)}wzList()}
+function wzUnpick(cid){wz.picked.delete(cid);wz.gproj.delete(cid);wzList()}
 async function wzSearch(){const q=wz.query.trim();if(!q)return wzErr('请先输入群名关键词');if(wz.busy)return;wzErr('');const b=$('wzSearchBtn');b.disabled=true;b.textContent='搜索中…';try{const r=await api('/api/monitor/search?q='+encodeURIComponent(q));if(!r.matches)throw Error(r.msg||'群搜索失败');wz.matches=r.matches;wz.searched=true;wzList();if(r.msg)$('wzHint').textContent=r.msg+(wz.matches.length?'':'')}catch(e){wzErr(e.message||'群搜索失败，请检查钉钉登录和网络')}finally{b.disabled=false;b.textContent='搜索'}}
 function wzNList(){const r=$('wzNResults');if(!r)return;r.innerHTML=wz.nr.map((g,i)=>`<label class="grow"><input type="radio" name="wznp" ${wz.np&&wz.np.cid===g.cid?'checked':''} ${g.existing?'disabled':''} onchange="wzNPick(${i})"><span class="gname">${esc(g.name)}</span>${g.members!=null?`<span class="monitor-hint">${esc(g.members)} 人</span>`:''}${g.existing?'<span class="tag t-ok">已在监听</span>':''}</label>`).join('');
 $('wzNPicked').innerHTML=wz.np?`<span class="tag t-blue">${esc(wz.np.name)}<button aria-label="取消选择" onclick="wzNPick(-1)">×</button></span>`:'';
@@ -3444,21 +3836,14 @@ function wzNPick(i){wz.np=i<0?null:wz.nr[i];wz.nok=false;wzNList()}
 async function wzNSearch(){const q=wz.nq.trim();if(!q)return wzErr('请先输入群名关键词');if(wz.busy)return;wzErr('');const b=$('wzNSearchBtn');b.disabled=true;b.textContent='搜索中…';try{const r=await api('/api/monitor/search?q='+encodeURIComponent(q));if(!r.matches)throw Error(r.msg||'群搜索失败');wz.nr=r.matches;wz.ns=true;wzNList();if(r.msg)$('wzNHint').textContent=r.msg}catch(e){wzErr(e.message||'群搜索失败，请检查钉钉登录和网络')}finally{b.disabled=false;b.textContent='搜索'}}
 async function wzRobot(){if(wz.busy)return;wzErr('');const n=wz.view.notify||{},a=wz.ra.trim(),k=wz.rk.trim();if((!n.robot||wz.rnew)&&!(a&&k))return wzErr('请把机器人地址和加签密钥都填上');
 wzBusy(true,'发测试提醒中…');try{const r=await api('/api/wizard',{action:'robot',address:a,key:k});wz.view=r.view;wz.ra='';wz.rk='';wz.rnew=false;wz.rt={g:r.in_group};toast('测试提醒已发出')}catch(e){wzErr(e.message||'保存失败，请重试')}wzBusy(false);wzRender()}
-async function wzSaveDirs(){const ds=(wz.dirs||'').split('\n').map(x=>x.trim()).filter(Boolean);if(!ds.length)return;const r=await api('/api/wizard',{action:'code_dirs',project:wz.pid,dirs:ds});wz.view=r.view||wz.view;wz.dirs='';toast('已添加 '+r.added.length+' 个文件夹')}
-async function wzNext(){if(wz.busy)return;if(wz.step===5)return wzFinish();wzErr('');wzBusy(true);try{
+async function wzNext(){if(wz.busy)return;if(wz.step===4)return wzFinish();wzErr('');wzBusy(true);try{
 if(wz.step===1){const cu=wz.custom,L=wz.view.locked||{},have=L.roles||[],hasLk=have.length||L.custom_role;if(cu.on&&!cu.name.trim())throw Error('请填写岗位名称');
 const newIds=[...wz.roles].filter(i=>!have.includes(i)),newCu=cu.on&&!L.custom_role;
-if(hasLk&&!newIds.length&&!newCu&&!wz.nonProject){wz.reach=Math.max(wz.reach,1);wz.step=2;if(!wzReal().length)wz.mode='new';if(wzFn()){wz.reach=2;wz.step=3}}
+if(hasLk&&!newIds.length&&!newCu&&!wz.nonProject){wz.reach=Math.max(wz.reach,1);wz.step=2}
 else{const r=await api('/api/wizard',{action:'roles',roles:[...wz.roles],non_project:wz.nonProject,custom:cu.on?{name:cu.name.trim(),duty:cu.duty.trim()}:undefined});wz.view=r.view;const m=wzRN();wz.add.roles=wz.add.roles.concat(newIds.map(i=>m[i]||i).filter(x=>!wz.add.roles.includes(x)),newCu?[cu.name.trim()]:[]);
-if(r.skip_project){wz.skipRoles=wz.view.non_project.name+'（'+(r.note||'')+'）';wz.reach=3;wz.step=4;wz.busy=false;wzRender();return}wz.skipRoles='';wz.reach=Math.max(wz.reach,1);wz.step=2;if(!wzReal().length)wz.mode='new';if(wzFn()){wz.reach=2;wz.step=3}}}
-else if(wz.step===2){if(wz.mode==='exist'){if(!wz.pid)throw Error('请先选一个项目');await wzSaveDirs();wz.reach=Math.max(wz.reach,2);wz.step=3}else{const pk=wz.view.packages||[],body={action:'project'};
-if(wz.dir.trim()){body.name=wz.name.trim();body.local_dir=wz.dir.trim()}
-else if(pk.length&&wz.pkg==='')throw Error('请先选一个项目；没有你的项目就选「我的项目不在上面」')
-else if(pk.length&&wz.pkg!=='__own'){const p=pk.find(x=>x.id===wz.pkg);body.name=p?p.name:wz.pkg;body.package=wz.pkg}
-else{const name=wz.name.trim();if(!name)throw Error('请填写项目名称');body.name=name}
-const r=await api('/api/wizard',body);wz.view=r.view;wz.pid=r.id;wz.add.project=((wz.view.projects||[]).find(p=>p.id===r.id)||{}).name||body.name;wz.mode='exist';wz.name='';wz.dir='';wz.pkg='';toast('项目已建好');await wzSaveDirs();wz.reach=Math.max(wz.reach,2);wz.step=3}}
-else if(wz.step===3){let h=null,pl=false;if(wz.picked.size){h=hdlRead('wz');const gr=await api('/api/wizard',{action:'group',cids:[...wz.picked.keys()],project:wzFn()||(wzMix()&&wz.gp==='personal')?'personal':wz.pid,...h});wz.view=gr.view||wz.view;pl=!!(gr&&gr.people_loading)}else{await api('/api/wizard',{action:'dismiss'})}
-const names=[...wz.picked.values()].map(g=>g.name);wz.gd={names:names,mode:SC[wz.gs]+' · '+MD[wz.gm],send:h&&h.mode==='semi'?'半自动（关键词：'+h.auto_keywords.join('、')+'）':h&&h.mode==='auto'?'自动回复（助手会不经你确认直接在群里发言）':'',auto:!!(h&&(h.mode==='semi'||h.mode==='auto')),pl:pl};wz.add.groups=wz.add.groups.concat(names);wz.picked=new Map();wz.reach=Math.max(wz.reach,3);wz.step=4;tick()}
+if(r.skip_project){wz.skipRoles=wz.view.non_project.name+'（'+(r.note||'')+'）';wz.reach=2;wz.step=3;wz.busy=false;wzRender();return}wz.skipRoles='';wz.reach=Math.max(wz.reach,1);wz.step=2}}
+else if(wz.step===2){let h=null,pl=false,made=[],rows=[];if(wz.picked.size){h=hdlRead('wz');const G=[...wz.picked.values()],gr=await api('/api/wizard',{action:'group',assign:G.map(g=>({cid:g.cid,project:wz.gproj.get(g.cid)||wzPDef(g)})),...h});wz.view=gr.view||wz.view;pl=!!(gr&&gr.people_loading);made=(gr&&gr.created)||[];const pm=(gr&&gr.projects)||{},PN=id=>id==='personal'?'个人':((wz.view.projects||[]).find(p=>p.id===id)||{}).name||id;rows=G.map(g=>g.name+' → '+PN(pm[g.cid]))}else{await api('/api/wizard',{action:'dismiss'})}
+const names=[...wz.picked.values()].map(g=>g.name);wz.gd={names:names,rows:rows,mode:SC[wz.gs]+' · '+MD[wz.gm],send:h&&h.mode==='semi'?'半自动（关键词：'+h.auto_keywords.join('、')+'）':h&&h.mode==='auto'?'自动回复（助手会不经你确认直接在群里发言）':'',auto:!!(h&&(h.mode==='semi'||h.mode==='auto')),pl:pl};wz.add.groups=wz.add.groups.concat(names);wz.add.projects=wz.add.projects.concat(made.filter(x=>!wz.add.projects.includes(x)));wz.picked=new Map();wz.gproj=new Map();wz.reach=Math.max(wz.reach,2);wz.step=3;tick()}
 else{const n=wz.view.notify||{};
 if(n.bound){if(wzBlock()){if(wz.ra.trim()&&wz.rk.trim()){wz.busy=false;wzBusy(false);return wzRobot()}throw Error('提醒机器人必须配好：填上机器人地址和加签密钥，点「保存机器人并发测试提醒」，发出去后再点「下一步」')}if(wz.ra.trim()||wz.rk.trim()){wz.busy=false;wzBusy(false);return wzRobot()}return wzToDone()}
 if(wz.nm==='existing'&&!wz.np)throw Error('请先搜索并选一个群');
@@ -3473,7 +3858,7 @@ let wzAuto=false;function wzMaybe(){if(wzAuto||!S||!(S.wizard_needed||S.wizard_r
 if(S.wizard_repop)api('/api/wizard',{action:'popped'}).catch(()=>{});openWizard(wzFirst())}
 // 没配完的人从第一个没配的步骤开始（中途刷新、重启后也一样）；全部配完才从第 1 步开始看
 function wzFirst(){return S&&(S.setup_missing||[]).length?(S.setup_first_step||1):1}
-let ticking=false;async function tick(){if(ticking)return;ticking=true;try{const value=await api('/api/state');if(!value.judge)throw Error(value.msg||'无法读取状态');S=value;$('conn').classList.remove('on');render();wzMaybe()}catch(e){$('conn').textContent='连接中断 · '+errText(e)+' · 正在重试（下面是最后一次读到的内容）';$('conn').classList.add('on')}finally{ticking=false}}
+let ticking=false;async function tick(){if(ticking)return;ticking=true;try{const value=await api('/api/state');if(!value.judge)throw Error(value.msg||'无法读取状态');S=value;AT=value.at_names||{};$('conn').classList.remove('on');render();wzMaybe()}catch(e){$('conn').textContent='连接中断 · '+errText(e)+' · 正在重试（下面是最后一次读到的内容）';$('conn').classList.add('on')}finally{ticking=false}}
 function focusCard(no){const c=findItem(no);if(!c)return;requestAnimationFrame(()=>{const el=document.querySelector(`.card[data-no="${CSS.escape(no)}"]`);if(!el)return;el.scrollIntoView({block:'nearest'});el.classList.add('flash');setTimeout(()=>el.classList.remove('flash'),2200)})}
 
 // ---------- 操作：确认 → 卡片内显示进度和结果 → 处理完卡片收起 ----------
@@ -3527,7 +3912,7 @@ async function openDoneConv(no){const d0=S.done.find(x=>x.no===no);if(!d0)return
 $('cav').innerHTML=av(d0.who);$('ctitle').textContent=d0.who;$('csub').textContent=`${no} · ${d0.done} 处理`;$('cbody').innerHTML='<div class="skeleton short"></div><div class="skeleton"></div>';$('cfoot').innerHTML='';$('cfoot')._h=null;
 try{const d=doneCache.get(no)||await api('/api/done?no='+encodeURIComponent(no));if(r!==convReq)return;if(!d.no)throw Error('没找到这条记录');doneCache.set(no,d);
 $('csub').textContent=`${d.group||''} · ${no} · 收到 ${d.at||''} · 处理 ${d.done||''}`;$('cbody').innerHTML=bubbles(d.thread||[],d.text)+(d.reason?`<div class="cnote"><b>AI 判断：</b>${esc(d.reason)}</div>`:'')+(d.qa||[]).map(q=>`<div class="cnote"><b>问 AI：</b>${esc(q['问'])}<div class="readable">${readable(q['答'])}</div></div>`).join('');
-$('cfoot').innerHTML=d.sent?`<div class="sent"><div class="l">已发出${d.sent_at?' · '+esc(d.sent_at):''}</div>${esc(d.sent)}</div>${d.confirm?`<div class="cl" style="margin-top:6px">确认方式：${esc(d.confirm)}</div>`:''}`:`<div class="cl">处理说明</div><div class="readable">${readable(d.why)}</div>`;scrollAnchor()}
+$('cfoot').innerHTML=d.sent?`<div class="sent"><div class="l">已发出${d.sent_at?' · '+esc(d.sent_at):''}</div>${esc(atText(d.sent))}</div>${d.confirm?`<div class="cl" style="margin-top:6px">确认方式：${esc(d.confirm)}</div>`:''}`:`<div class="cl">处理说明</div><div class="readable">${readable(d.why)}</div>`;scrollAnchor()}
 catch(e){if(r===convReq)$('cbody').innerHTML='<div class="empty">读取失败：'+esc(errText(e))+'</div>'}}
 
 // ---------- 抽屉：每日汇报 / 各群最近消息 / 提醒群对话 ----------

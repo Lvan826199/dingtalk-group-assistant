@@ -78,6 +78,11 @@ def project_of(cfg, cid):
     return PERSONAL
 
 
+def projects_of(cfg, cid):
+    """4.1 共用群：一个群可以挂在几个项目里，返回全部（按配置顺序）；没挂项目返回空列表。"""
+    return [pid for pid, p in (cfg.get("projects") or {}).items() if cid in (p.get("groups") or [])]
+
+
 def project_info(cfg, home, pid):
     """项目的工作目录和文件位置；personal 用本人目录（3.5 的位置）。"""
     p = (cfg.get("projects") or {}).get(pid)
@@ -87,11 +92,16 @@ def project_info(cfg, home, pid):
     return {"id": pid, **p}
 
 
-def assign_group(cfg, cid, pid):
-    """把群挂到某个项目（一个群只属于一个项目）。"""
-    projects = {k: {**v, "groups": [c for c in v.get("groups", []) if c != cid]} for k, v in (cfg.get("projects") or {}).items()}
+def assign_group(cfg, cid, pid, join=False):
+    """把群挂到某个项目。默认「搬过去」（从别的项目拿掉）；join=True 是 4.1 的「加入」：本人自建的别的项目里的保留，
+    同一个群在两个自建项目里都选上就是共用群（安装向导用）。3.5 迁移来的默认项目（migrated_from）里的群照旧搬过去——
+    老用户没想要共用群，不能悄悄变成共用（审查高1）。pid 不是项目（如 personal）时一律从所有项目拿掉。"""
+    projects = {k: dict(v) for k, v in (cfg.get("projects") or {}).items()}
+    for k, v in projects.items():
+        if not join or pid not in projects or k == pid or v.get("migrated_from"):
+            v["groups"] = [c for c in v.get("groups", []) if c != cid]
     if pid in projects:
-        projects[pid]["groups"].append(cid)
+        projects[pid]["groups"] = list(projects[pid].get("groups", [])) + [cid]
     return {**cfg, "projects": projects}
 
 

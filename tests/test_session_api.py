@@ -202,12 +202,13 @@ def test_console_port_file_for_session_tool(make_agent, tmp_path):
     assert open(os.path.join(cfg_dir, "console_port"), encoding="utf-8").read().strip() == str(a.CFG["console_port"])
 
 
-def test_page_has_folder_settings_and_wizard_field(make_agent, tmp_path):
+def test_page_has_folder_settings(make_agent, tmp_path):
     a, console, *_ = boot(make_agent, tmp_path)
     page = console.PAGE
-    assert page.count("这个项目在电脑上的文件夹（可选，可多个）") == 2                     # 项目设置 + 向导第 2 步
-    for s in ("action:'add_dir'", "action:'remove_dir'", "action:'accept_dir'", "action:'dismiss_dir'", "action:'code_dirs'", "${dirsH('personal')}", "await wzSaveDirs()"):
+    assert "电脑上的文件夹" in page and "手动添加文件夹" in page                   # 12-08：向导里不再填文件夹；项目设置里一键绑定，手动填在「高级」
+    for s in ("action:'add_dir'", "action:'remove_dir'", "action:'accept_dir'", "action:'dismiss_dir'", "${dirsH('personal')}", "${dirAddH('personal')}"):
         assert s in page, s
+    assert "await wzSaveDirs()" not in page and "action:'code_dirs'" not in page
     v = console.projects_view()
     assert v["projects"][0]["code_dirs"] == [] and v["personal_code_dirs"] == [] and v["dir_suggestions"] == []
 

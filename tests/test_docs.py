@@ -44,7 +44,7 @@ def test_doc_embeds_4_0_modules_and_packages(tmp_path):
         assert src[n].rstrip() in text, n                       # 全文原样在文档里
     assert not any(n.startswith('packages/') and n.split('/')[1] not in ('roles', 'project-template') for n in src)
     assert 'project-example' not in text and 'packages/project-example' not in text
-    assert '项目资料不在本文件里' in text and '高级：同事发给我一个项目资料文件夹' in text and '自动跳过「选项目」' in text
+    assert '项目资料不在本文件里' in text and '高级：同事发给我一个项目资料文件夹' in text and '选群时默认归在「个人」下' in text
 
 
 def test_committed_doc_is_current(tmp_path):
