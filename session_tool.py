@@ -401,7 +401,7 @@ GUIDE = {
     "supplement": "怎么做：对方对前一条有补充。把前后合起来交一版完整的新草稿（submit kind=draft），或 submit(kind=skip)。",
     "owner_task": "怎么做：这是本人交代的事。只读查询直接做；要改代码就按你自己的权限设置做，改完先跑项目自带测试，"
                   "再 submit(kind=report, summary=做了什么, files=改了哪些, tests=测试结果, need=还要本人做什么)。"
-                  "提交 / 推送 / 部署 / 删文件每次都要本人单独确认。要回群里的人就对这条再交 submit(kind=draft)。",
+                  "提交 / 推送 / 部署 / 删文件每次都要本人单独确认。要回群里的人、本人让你发的话，就对这条再交 submit(kind=draft)（助手按群设置直接发，或给本人出「发送 / 不发」按钮），不要在 report 里让本人自己复制去发。",
     "result": "只知悉，不用回。",
     "withdrawn": "对方撤回了，放弃这件事。",
     "owner_answer": "这是本人对你 ask_owner 提问的选择，按他选的继续。",

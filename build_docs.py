@@ -86,8 +86,8 @@ def render_doc(template, target, src, version, heads=None):
         s = s[:b] + src[n].rstrip() + "\n" + s[c:]
     # 文档头部的版本和日期都取自 agent.py 的 VERSION（如 "v4.0 2026-11-27"），不手写；小版本号只留大版本（11-24）
     parts = version.split()
-    shown = re.sub(r"^(v\d+\.\d+)\.\d+", r"\1", parts[0]) + ("".join(" " + p for p in parts[1:2] if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p)))
-    s = re.sub(r"(版本：|当前版本：)v[0-9][^\s　（]*(?:[ 　]\d{4}-\d{2}-\d{2})?", lambda m: m.group(1) + shown, s, count=1)
+    shown = re.sub(r"^(v\d+\.\d+)\.\d+", r"\1", parts[0]) + ("".join(" " + p for p in parts[1:2] if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:\.\d+)?", p)))   # 同一天再发带 .N（12-09）
+    s = re.sub(r"(版本：|当前版本：)v[0-9][^\s　（]*(?:[ 　]\d{4}-\d{2}-\d{2}(?:\.\d+)?)?", lambda m: m.group(1) + shown, s, count=1)
     for i, bk in enumerate(re.findall(r"^```python\n(.*?)^```\s*$", s, re.S | re.M)):
         compile(bk, f"{os.path.basename(target)}#{i}", "exec")
     open(target, "w", encoding="utf-8").write(s)

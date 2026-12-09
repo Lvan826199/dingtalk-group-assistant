@@ -2,7 +2,7 @@
 
 > **直接开始**：把本文件拖给自己的 AI 助手，发「开始」。AI 先看本机是不是已经装过：没装过就按第二节从头安装（没有安装包，程序全文在第三节，AI 照原文写入）；已经装过就走第二节「第 0 步」里的「覆盖升级」，不重走初始化。
 >
-> 作者：梦无矶　版本：v4.1 2026-12-08（多项目、每群单独设置、在 Claude/Codex 会话里处理、超时按钮卡片）　适用：Windows / macOS / Linux。
+> 作者：梦无矶　版本：v4.1 2026-12-09（多项目、每群单独设置、在 Claude/Codex 会话里处理、超时按钮卡片）　适用：Windows / macOS / Linux。
 >
 > **已经装过**：收到新版本时在提醒群回「升级」即可（程序内升级：助手自己下载、校验、替换程序、重启；助手启动和 `agent.py check` 都会检查钉钉 CLI：低于 v1.0.71 时，启动时每天最多自动升一次（升级期间启动会稍等），后台在运行时 check 只提示、不升级，提示没升上去再手动运行 `dws upgrade -y`）；回「升级」用不了时（3.1 之前的老版本、升级地址失效、升级报错），把最新的本文件拖给 AI 助手发「升级」，AI 按「覆盖升级」只替换程序文件。配置、记忆、草稿、工作手册、角色职责库、留痕和日志都保留；新规则与个人设置冲突时，AI 必须逐条请本人决定。
 
@@ -385,7 +385,7 @@ for _s in (sys.stdout, sys.stderr):   # 12-01 一位同事 BUG-9：Windows 中�
     except (AttributeError, ValueError):
         pass
 
-VERSION = "v4.1 2026-12-08"          # 对外只叫 v4.1（大版本），发新版只改日期；升级比较时日期编成第三段（v4.0.20261202，见 _ver / tools/build_package.py wire_version）
+VERSION = "v4.1 2026-12-09"          # 对外只叫 v4.1（大版本），发新版只改日期；升级比较时日期编成第三段（v4.0.20261202，见 _ver / tools/build_package.py wire_version）
 HOME = os.path.dirname(os.path.abspath(__file__))
 # 本地随包模块；也支持 python -I agent.py 的手动安装 / 验收。
 if HOME not in sys.path:
@@ -2692,6 +2692,11 @@ def console_closed_records():
         return []
 
 
+def closed_rec(no):
+    """已关闭事项的最后一条留痕（12-09：引用「会话已完成」卡片接着交代，事项已关也要认得编号）。"""
+    return next((r for r in reversed(console_closed_records()) if r.get("no") == no), None)
+
+
 QUIET_CLOSE = ("自动回复", "不归我", "手动已处理", "你说不发", "草稿已删除", "跳过，不回复")
 RECEIPT_WAIT = 60
 
@@ -3903,7 +3908,7 @@ def _not_recognized(e, text):
             answer_user(e, text)                                           # 不带编号：普通对话，交给 AI 回答（什么都不执行）
         return
     no, rest = m.group(0), text[m.end():].strip()
-    if _real_no(no) and rest and not _SAID_SENT.match(text) and not _VOID_START.match(text) and owner_to_session(e, rest, no):
+    if (_real_no(no) or closed_rec(no)) and rest and not _SAID_SENT.match(text) and not _VOID_START.match(text) and owner_to_session(e, rest, no):
         return                                                             # 4.1：「#编号 按刚才方案回」「#编号 查下代码再回」→ 该项目的接管会话
     if _QUESTION.search(rest):                                             # 带编号的问句：就这件事问 AI；这件事不在了按普通对话回答
         ask_ai(no, rest) if _real_no(no) else answer_user(e, text); return
@@ -5833,6 +5838,10 @@ def _tk_owner_draft(r, text, basis, label):
     """本人交代的事附带新草稿：只更新那件事的草稿，等本人确认；没有对应编号的无处可发。"""
     no = r.get("no")
     x = _open_peek().get(no) if no else None
+    c = None if x or not no else closed_rec(no)
+    if not x and c and (c.get("event") or {}).get("conversation_id"):
+        # 12-09 本人：已关的事接着交代「和 XX 报一声」，会话的话发回原来那个群——按群设置能直接发就发，要确认就出带「发送 / 不发」按钮的草稿卡，不让本人复制粘贴
+        return _tk_draft({"batch": [dict(c["event"])], "type": "message"}, text, basis, "auto", label, r.get("pid"))
     if not x:
         return {"ok": False, "msg": "这件事没有对应的群消息（或已处理），草稿无处可发；结论请用 kind=report 汇报"}
     e = x.get("event") or {}
@@ -5879,7 +5888,10 @@ def owner_task_project(e, no=""):
         if x:
             return event_project(x.get("event") or {"conversation_id": x.get("cid")})
         f, d = draft_by_no(no)
-        return event_project((d or {}).get("event") or {}) if f else ""
+        if f:
+            return event_project((d or {}).get("event") or {})
+        c = closed_rec(no)                                                 # 已关闭的事（如引用「会话已完成」卡片接着交代，12-09）
+        return event_project(c.get("event") or {"conversation_id": c.get("cid")}) if c else ""
     q = quote_of(e)
     nos = quoted_action_nos(str(q.get("content") or q.get("text") or ""))
     if len(nos) == 1:
@@ -5916,7 +5928,7 @@ def owner_to_session(e, text, no=""):
     if no:
         x = _open_peek().get(no) or {}
         f, d = draft_by_no(no)
-        ev = x.get("event") or (d or {}).get("event") or {}
+        ev = x.get("event") or (d or {}).get("event") or (closed_rec(no) or {}).get("event") or {}
         item = {"sender": ev.get("sender") or "", "group": event_group(ev), "text": str(ev.get("content") or "")[:2000], "draft": (d or {}).get("draft", "")}
     text = str(text or "").strip()
     wants = bool(CHANGE_VERB_RX.search(text)) and not READ_ONLY_RX.search(text)
@@ -13779,7 +13791,7 @@ GUIDE = {
     "supplement": "怎么做：对方对前一条有补充。把前后合起来交一版完整的新草稿（submit kind=draft），或 submit(kind=skip)。",
     "owner_task": "怎么做：这是本人交代的事。只读查询直接做；要改代码就按你自己的权限设置做，改完先跑项目自带测试，"
                   "再 submit(kind=report, summary=做了什么, files=改了哪些, tests=测试结果, need=还要本人做什么)。"
-                  "提交 / 推送 / 部署 / 删文件每次都要本人单独确认。要回群里的人就对这条再交 submit(kind=draft)。",
+                  "提交 / 推送 / 部署 / 删文件每次都要本人单独确认。要回群里的人、本人让你发的话，就对这条再交 submit(kind=draft)（助手按群设置直接发，或给本人出「发送 / 不发」按钮），不要在 report 里让本人自己复制去发。",
     "result": "只知悉，不用回。",
     "withdrawn": "对方撤回了，放弃这件事。",
     "owner_answer": "这是本人对你 ask_owner 提问的选择，按他选的继续。",

@@ -23,7 +23,7 @@ for _s in (sys.stdout, sys.stderr):   # 12-01 一位同事 BUG-9：Windows 中�
     except (AttributeError, ValueError):
         pass
 
-VERSION = "v4.1 2026-12-08"          # 对外只叫 v4.1（大版本），发新版只改日期；升级比较时日期编成第三段（v4.0.20261202，见 _ver / tools/build_package.py wire_version）
+VERSION = "v4.1 2026-12-09"          # 对外只叫 v4.1（大版本），发新版只改日期；升级比较时日期编成第三段（v4.0.20261202，见 _ver / tools/build_package.py wire_version）
 HOME = os.path.dirname(os.path.abspath(__file__))
 # 本地随包模块；也支持 python -I agent.py 的手动安装 / 验收。
 if HOME not in sys.path:
@@ -2330,6 +2330,11 @@ def console_closed_records():
         return []
 
 
+def closed_rec(no):
+    """已关闭事项的最后一条留痕（12-09：引用「会话已完成」卡片接着交代，事项已关也要认得编号）。"""
+    return next((r for r in reversed(console_closed_records()) if r.get("no") == no), None)
+
+
 QUIET_CLOSE = ("自动回复", "不归我", "手动已处理", "你说不发", "草稿已删除", "跳过，不回复")
 RECEIPT_WAIT = 60
 
@@ -3541,7 +3546,7 @@ def _not_recognized(e, text):
             answer_user(e, text)                                           # 不带编号：普通对话，交给 AI 回答（什么都不执行）
         return
     no, rest = m.group(0), text[m.end():].strip()
-    if _real_no(no) and rest and not _SAID_SENT.match(text) and not _VOID_START.match(text) and owner_to_session(e, rest, no):
+    if (_real_no(no) or closed_rec(no)) and rest and not _SAID_SENT.match(text) and not _VOID_START.match(text) and owner_to_session(e, rest, no):
         return                                                             # 4.1：「#编号 按刚才方案回」「#编号 查下代码再回」→ 该项目的接管会话
     if _QUESTION.search(rest):                                             # 带编号的问句：就这件事问 AI；这件事不在了按普通对话回答
         ask_ai(no, rest) if _real_no(no) else answer_user(e, text); return
@@ -5471,6 +5476,10 @@ def _tk_owner_draft(r, text, basis, label):
     """本人交代的事附带新草稿：只更新那件事的草稿，等本人确认；没有对应编号的无处可发。"""
     no = r.get("no")
     x = _open_peek().get(no) if no else None
+    c = None if x or not no else closed_rec(no)
+    if not x and c and (c.get("event") or {}).get("conversation_id"):
+        # 12-09 本人：已关的事接着交代「和 XX 报一声」，会话的话发回原来那个群——按群设置能直接发就发，要确认就出带「发送 / 不发」按钮的草稿卡，不让本人复制粘贴
+        return _tk_draft({"batch": [dict(c["event"])], "type": "message"}, text, basis, "auto", label, r.get("pid"))
     if not x:
         return {"ok": False, "msg": "这件事没有对应的群消息（或已处理），草稿无处可发；结论请用 kind=report 汇报"}
     e = x.get("event") or {}
@@ -5517,7 +5526,10 @@ def owner_task_project(e, no=""):
         if x:
             return event_project(x.get("event") or {"conversation_id": x.get("cid")})
         f, d = draft_by_no(no)
-        return event_project((d or {}).get("event") or {}) if f else ""
+        if f:
+            return event_project((d or {}).get("event") or {})
+        c = closed_rec(no)                                                 # 已关闭的事（如引用「会话已完成」卡片接着交代，12-09）
+        return event_project(c.get("event") or {"conversation_id": c.get("cid")}) if c else ""
     q = quote_of(e)
     nos = quoted_action_nos(str(q.get("content") or q.get("text") or ""))
     if len(nos) == 1:
@@ -5554,7 +5566,7 @@ def owner_to_session(e, text, no=""):
     if no:
         x = _open_peek().get(no) or {}
         f, d = draft_by_no(no)
-        ev = x.get("event") or (d or {}).get("event") or {}
+        ev = x.get("event") or (d or {}).get("event") or (closed_rec(no) or {}).get("event") or {}
         item = {"sender": ev.get("sender") or "", "group": event_group(ev), "text": str(ev.get("content") or "")[:2000], "draft": (d or {}).get("draft", "")}
     text = str(text or "").strip()
     wants = bool(CHANGE_VERB_RX.search(text)) and not READ_ONLY_RX.search(text)
