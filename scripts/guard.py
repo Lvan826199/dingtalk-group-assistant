@@ -11,7 +11,8 @@ import time
 
 GROUP = os.environ.get("QA_NOTIFY_GROUP", "")          # AI 测试平台调试通知群
 OWNER = "本人"
-WORDS = ("批准", "同意", "上线", "可以", "推", "发吧", "做", "好的", "ok", "OK")
+WORDS = ("批准", "同意", "上线", "可以", "推", "发吧", "发版", "做", "好的", "ok", "OK")   # 12-09：按钮卡片「发版」也算批准
+NO_WORDS = ("先不发", "不发版", "别发", "不要发", "先不")
 
 
 def main(action, msg_id):
@@ -30,7 +31,7 @@ def main(action, msg_id):
     except ValueError:
         age = 1e9
     problems = [p for ok, p in ((who == OWNER, f"发送人是 {who}，不是{OWNER}"), (cid in (None, GROUP), "不是调试通知群里的消息"),
-                                (age <= 7200, "批准超过 2 小时"), (any(w in text for w in WORDS), f"没看到批准的意思：「{text[:40]}」")) if not ok]
+                                (age <= 7200, "批准超过 2 小时"), (any(w in text for w in WORDS) and not any(w in text for w in NO_WORDS), f"没看到批准的意思：「{text[:40]}」")) if not ok]
     if problems:
         print("拦下：" + "；".join(problems) + f"。先在调试群问用户「{action}」", file=sys.stderr); sys.exit(3)
     print(f"放行：{action}（{OWNER} {m.get('createTime')}：{text[:40]}）")
