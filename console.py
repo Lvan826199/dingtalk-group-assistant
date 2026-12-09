@@ -1976,7 +1976,9 @@ def say(text):
     text = (text or "").strip()
     if not text or not A["CFG"].get("notify_group"):
         return "内容为空或没配提醒群"
-    r = A["run"]([A["DWS"], "chat", "+messages-send", "--group", A["CFG"]["notify_group"], "--text", text, "--yes", "--format", "json"], timeout=60)
+    body, stdin = A["dws_body"]("--text", text)                             # Windows 上多行 / 特殊字符走 stdin（12-09）
+    r = A["run"]([A["DWS"], "chat", "+messages-send", "--group", A["CFG"]["notify_group"]] + body + ["--yes", "--format", "json"], timeout=60,
+                 **({"input": stdin} if stdin is not None else {}))
     return "已发到提醒群" if re.search(r'"(success|ok)":\s*true', getattr(r, "stdout", "") or "") else "发送失败：" + (getattr(r, "stderr", "") or getattr(r, "stdout", ""))[:120]
 
 

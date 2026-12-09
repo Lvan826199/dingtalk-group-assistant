@@ -2,7 +2,7 @@
 
 > **直接开始**：把本文件拖给自己的 AI 助手，发「开始」。AI 先看本机是不是已经装过：没装过就按第二节从头安装（没有安装包，程序全文在第三节，AI 照原文写入）；已经装过就走第二节「第 0 步」里的「覆盖升级」，不重走初始化。
 >
-> 作者：梦无矶　版本：v4.1 2026-12-09（多项目、每群单独设置、在 Claude/Codex 会话里处理、超时按钮卡片）　适用：Windows / macOS / Linux。
+> 作者：梦无矶　版本：v4.1 2026-12-09.2（多项目、每群单独设置、在 Claude/Codex 会话里处理、超时按钮卡片）　适用：Windows / macOS / Linux。
 >
 > **已经装过**：收到新版本时在提醒群回「升级」即可（程序内升级：助手自己下载、校验、替换程序、重启；助手启动和 `agent.py check` 都会检查钉钉 CLI：低于 v1.0.71 时，启动时每天最多自动升一次（升级期间启动会稍等），后台在运行时 check 只提示、不升级，提示没升上去再手动运行 `dws upgrade -y`）；回「升级」用不了时（3.1 之前的老版本、升级地址失效、升级报错），把最新的本文件拖给 AI 助手发「升级」，AI 按「覆盖升级」只替换程序文件。配置、记忆、草稿、工作手册、角色职责库、留痕和日志都保留；新规则与个人设置冲突时，AI 必须逐条请本人决定。
 
@@ -385,7 +385,7 @@ for _s in (sys.stdout, sys.stderr):   # 12-01 一位同事 BUG-9：Windows 中�
     except (AttributeError, ValueError):
         pass
 
-VERSION = "v4.1 2026-12-09"          # 对外只叫 v4.1（大版本），发新版只改日期；升级比较时日期编成第三段（v4.0.20261202，见 _ver / tools/build_package.py wire_version）
+VERSION = "v4.1 2026-12-09.2"          # 对外只叫 v4.1（大版本），发新版只改日期；升级比较时日期编成第三段（v4.0.20261202，见 _ver / tools/build_package.py wire_version）
 HOME = os.path.dirname(os.path.abspath(__file__))
 # 本地随包模块；也支持 python -I agent.py 的手动安装 / 验收。
 if HOME not in sys.path:
@@ -653,6 +653,18 @@ def which(name):
 
 
 DWS, GIT, NODE = which("dws"), which("git"), which("node")
+DWS_VIA_CMD = os.name == "nt"      # Windows：dws 经 dws.cmd / cmd.exe 启动
+CMD_UNSAFE = re.compile(r'[\r\n%^&|<>"!]')
+
+
+def dws_body(flag, text):
+    """要发的正文怎么交给 dws：返回 (参数, stdin)。Windows 上 dws 是 npm 装的 dws.cmd，经 cmd.exe 转一道——正文在换行处被截断、
+    %^&|<>" 会被 cmd 当特殊字符，消息发不出去（12-09 一位同事：草稿带换行，点发送后「尚未确认发送成功」）。这种正文改从 stdin 交（--body-stdin），
+    Mac / Linux 和不含这些字符的照旧放在参数里。"""
+    text = str(text)
+    if DWS_VIA_CMD and CMD_UNSAFE.search(text):
+        return [flag, "-", "--body-stdin"], text
+    return [flag, text], None
 
 # ---- 判断用的 AI（v2.7：不限 Codex）。使用者自己选、自己装；config 里 "ai" 指定，不指定就用本机装了的第一个。
 # 都用只读 / 计划模式跑一次就退出；prompt 长的走 stdin（Windows 命令行长度有限）。参数以本机 --help 为准，对不上用 ai_cmd 自定义。
@@ -2480,7 +2492,8 @@ def setup_notify(wait_minutes=15, group="", webhook="", secret=""):
              "3. 点「完成」，复制 Webhook 地址\n"
              "4. 把 **Webhook 地址** 和 **SEC 密钥** 直接发在本群（一条或两条都行）\n"
              "助手读到后自动写进配置，再发一条「🧪 助手自检」，你在群里看到就好了。")
-    run([DWS, "chat", "+messages-send", "--group", cid, "--markdown", steps, "--yes", "--format", "json"], timeout=60)
+    body, stdin = dws_body("--markdown", steps)
+    run([DWS, "chat", "+messages-send", "--group", cid] + body + ["--yes", "--format", "json"], timeout=60, **({"input": stdin} if stdin is not None else {}))
     print("已在提醒群发了加机器人的步骤；把 Webhook 地址和 SEC 密钥发进群里，我等你", wait_minutes, "分钟", flush=True)
     since, hook, sec, end = dt.datetime.now() - dt.timedelta(minutes=1), CFG.get("webhook") or "", CFG.get("secret") or "", time.time() + wait_minutes * 60
     while time.time() < end and not (hook and sec):
@@ -4997,17 +5010,19 @@ def reply(e, text, keep_draft=True, at_ids=None, no=""):
     remember_out(text, cid=e.get("conversation_id"))
     if is_dm(e):                                                         # 私聊：按单聊对象发（草稿由本人确认才会走到这里）；@ 只对群有意义
         sid = e.get("sender_open_dingtalk_id") or e.get("senderId") or ""
-        args = [DWS, "chat", "+messages-send", "--identity", "user"] + (["--open-dingtalk-id", sid] if sid else ["--chat-id", e["conversation_id"]]) + ["--text", text]
+        body, stdin = dws_body("--text", text)
+        args = [DWS, "chat", "+messages-send", "--identity", "user"] + (["--open-dingtalk-id", sid] if sid else ["--chat-id", e["conversation_id"]]) + body
     elif at_ids:
         # 当前 CLI 的普通引用会把附加 @ 留成原始标记；高级群发送已实测会生成真实提及。
         missing = [uid for uid in at_ids if "<@" + uid + ">" not in text]   # 正文已写的不再补（12-01 梦无矶：@ 出现两次）
         text = (" ".join("<@" + uid + ">" for uid in missing) + "\n\n" + text) if missing else text
         remember_out(text, cid=e.get("conversation_id"))
-        args = [DWS, "chat", "+messages-send", "--identity", "user", "--group", e["conversation_id"],
-                "--text", text, "--at-open-dingtalk-ids", ",".join(at_ids)]
+        body, stdin = dws_body("--text", text)
+        args = [DWS, "chat", "+messages-send", "--identity", "user", "--group", e["conversation_id"]] + body + ["--at-open-dingtalk-ids", ",".join(at_ids)]
     else:
-        args = [DWS, "chat", "+messages-reply", "--conversation-id", e["conversation_id"], "--message-id", e["message_id"], "--content", text]
-    r = run(args + ["--uuid", f"qa-agent-{time.time_ns()}", "--wait-delivery", "--yes", "--format", "json"], timeout=60)
+        body, stdin = dws_body("--content", text)
+        args = [DWS, "chat", "+messages-reply", "--conversation-id", e["conversation_id"], "--message-id", e["message_id"]] + body
+    r = run(args + ["--uuid", f"qa-agent-{time.time_ns()}", "--wait-delivery", "--yes", "--format", "json"], timeout=60, **({"input": stdin} if stdin is not None else {}))
     out = r.stdout or ""
     if r.returncode != 0 or not (re.search(r'"(success|ok)":\s*true', out) or re.search(r'"deliveryStatus":\s*"delivered"', out)):
         err = re.search(r'"message":\s*"([^"]*)', out + (r.stderr or ""))
@@ -10476,7 +10491,9 @@ def say(text):
     text = (text or "").strip()
     if not text or not A["CFG"].get("notify_group"):
         return "内容为空或没配提醒群"
-    r = A["run"]([A["DWS"], "chat", "+messages-send", "--group", A["CFG"]["notify_group"], "--text", text, "--yes", "--format", "json"], timeout=60)
+    body, stdin = A["dws_body"]("--text", text)                             # Windows 上多行 / 特殊字符走 stdin（12-09）
+    r = A["run"]([A["DWS"], "chat", "+messages-send", "--group", A["CFG"]["notify_group"]] + body + ["--yes", "--format", "json"], timeout=60,
+                 **({"input": stdin} if stdin is not None else {}))
     return "已发到提醒群" if re.search(r'"(success|ok)":\s*true', getattr(r, "stdout", "") or "") else "发送失败：" + (getattr(r, "stderr", "") or getattr(r, "stdout", ""))[:120]
 
 
