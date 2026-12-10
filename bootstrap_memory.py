@@ -186,9 +186,10 @@ for i in range(0, len(msgs), 300):
 {json.dumps(msgs[i:i + 300], ensure_ascii=False)}""")
     try:
         part = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
-        for k in facts:
-            facts[k] += part.get(k) or []
-    except ValueError:
+        for k in facts:                               # 只收形状对的条目：AI 偶尔给字符串 / 数字 / 一句话，后面写表格会崩
+            want = str if k == "角色线索" else dict
+            facts[k] += [x for x in part.get(k) or [] if isinstance(x, want)] if isinstance(part.get(k), list) else []
+    except (ValueError, TypeError, AttributeError):
         print("第", i // 300 + 1, "块解析失败，跳过")
 
 

@@ -476,12 +476,16 @@ def restart(target, python):
         args=['schtasks','/Run','/TN','QA-群消息助手'] if query.returncode==0 else None
     else: args=None
     if args:
-        p=subprocess.run(args,capture_output=True)
-        if p.returncode: raise ValueError('重新启动后台失败：请把最新的部署文档交给 AI 按「覆盖升级」处理，或在提醒群回「升级」。')
-    else:
-        options={'creationflags':0x08000000} if os.name=='nt' else {'start_new_session':True,'preexec_fn':_default_sigterm}   # 新后台别继承忽略 SIGTERM
+        try: ok=subprocess.run(args,capture_output=True).returncode==0
+        except OSError: ok=False
+        if ok: return
+    # 没有服务管理器，或它起不来（如 macOS 有 plist 但服务没加载）：直接起后台，别让助手停着没人拉
+    options={'creationflags':0x08000000} if os.name=='nt' else {'start_new_session':True,'preexec_fn':_default_sigterm}   # 新后台别继承忽略 SIGTERM
+    try:
         with (root/'logs/后台.log').open('ab') as log:
             subprocess.Popen([python,str(root/'agent.py')],cwd=root,stdout=log,stderr=log,**options)
+    except OSError:
+        raise ValueError('重新启动后台失败：请把最新的部署文档交给 AI 按「覆盖升级」处理，或在提醒群回「升级」。') from None
 
 
 def finish_upgrade(stage, target, parent, python):

@@ -6,6 +6,7 @@
 """
 import base64
 import copy
+import datetime as dt
 import errno
 import glob
 import hashlib
@@ -233,7 +234,7 @@ def _wrap_open_close():
     def open_close(no, why, reply_event=None):
         x = A["_open_load"]().get(no)
         r = orig(no, why, reply_event)
-        if x:
+        if x and r:                              # 12-10：并发关同一件事，只有真正关掉的那次记一笔
             try:
                 _closed_log(no, why, _message_context(no, x)["item"], reply_event)
             except OSError:
@@ -1849,6 +1850,31 @@ def _wizard_robot(address, key):
 AT_ID_RE = re.compile(r"<@([^\s<>]+)>")
 
 
+def _quote_of(m):
+    """这条消息是引用回复时，被引用的那条（12-10 本人：回复的是哪条就标哪条，不按谁 @ 我去猜）。"""
+    q = m.get("quotedMessage") or {}
+    if not isinstance(q, dict):                                            # 12-10：偶尔给字符串 / 数字，当没引用
+        return None
+    mid = q.get("openMessageId") or q.get("messageId")
+    return {"mid": mid, "who": q.get("sender") or "", "time": q.get("createTime", ""), "text": _msg_text(q)} if mid else None
+
+
+def _msg_text(m):
+    """钉钉拉回来的一条消息的正文。命令行（DWS）发的消息，正文里的 <@id> 是另一套加密 ID，群成员名单里查不到，
+    操作台只能显示「@某人」；消息另带 atOpenDingTalkIds（按正文顺序的真实 ID），正文里的 ID 不在这份列表里时按顺序换过来（12-10 本人截图）。"""
+    text = str(m.get("content") or m.get("text") or "")
+    ids = [str(x) for x in (m.get("atOpenDingTalkIds") or []) if x]
+    found = AT_ID_RE.findall(text)
+    if not ids or not found or set(found) <= set(ids):
+        return text
+    unknown = list(dict.fromkeys(i for i in found if i not in ids))        # 12-10：只拿正文里没出现过的真实 ID 去换，数量对不上就不换（曾换成别人）
+    rest = list(dict.fromkeys(i for i in ids if i not in found))
+    if len(unknown) != len(rest):
+        return text
+    swap = dict(zip(unknown, rest))
+    return AT_ID_RE.sub(lambda mm: "<@" + swap.get(mm.group(1), mm.group(1)) + ">", text)
+
+
 def _at_names(pairs, groups):
     """<@id> → 名字表（操作台把提及显示成 @姓名，12-07）。pairs=[(cid, 文字)]：出现认不出的 id 时，后台拉一次那个群的成员名单补上，不等它。"""
     get = A.get("at_name_map")
@@ -1982,27 +2008,81 @@ def say(text):
     return "已发到提醒群" if re.search(r'"(success|ok)":\s*true', getattr(r, "stdout", "") or "") else "发送失败：" + (getattr(r, "stderr", "") or getattr(r, "stdout", ""))[:120]
 
 
-def thread(no, x=None):
-    """会话面板：这件事所在会话最近 20 条消息（群用 dws 拉；私聊只显示原消息）。"""
+def _ev_time(ev):
+    """消息时间：create_time，没有就用毫秒时间戳换算；都没有返回空。断线补读来的事件只有 createTime（文字或时间戳，12-10）。"""
+    if ev.get("create_time") or ev.get("time"):
+        return str(ev.get("create_time") or ev.get("time"))
+    ct = ev.get("createTime")
+    if ct and not isinstance(ct, (int, float)) and not str(ct).strip().isdigit():
+        return str(ct)
+    try:
+        n = int(ct or ev.get("timestamp") or ev.get("event_time"))
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(n / 1000 if n > 1e11 else n))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def _thread_start(created, minutes=10):
+    """原消息时间往前 minutes 分钟，作为会话面板读消息的起点；时间认不出返回空（照旧读最新）。"""
+    try:
+        t = dt.datetime.strptime(str(created or "")[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return ""
+    return (t - dt.timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _list_msgs(cid, t="", direction=""):
+    """钉钉里这个会话的 20 条消息（群和私聊同一个命令）；读不了返回 None。"""
+    args = [A["DWS"], "chat", "message", "list", "--group", cid, "--limit", "20", "--format", "json"] + (["--time", t, "--direction", direction] if t else [])
+    r = A["run"](args, timeout=60)
+    try:
+        return json.loads(r.stdout).get("messages") or [], r
+    except (ValueError, AttributeError, TypeError):
+        return None, r
+
+
+def thread(no, x=None, until="", mid="", info=None):
+    """会话面板：这件事前后的消息（群和私聊都从钉钉拉）。从原消息前 10 分钟往后读；回复隔得久（读不到）时再按处理时刻往前读一段合起来。
+    12-10 本人：前后文对不上、私聊把我的回复当成对方原消息。mid=发出的回复的消息 ID；info 是字典时，钉钉读不了会记 info["failed"]。"""
     x = x or A["_open_load"]().get(no) or {}
     x = _message_context(no, x)["item"]
     cid = x.get("cid")
-    if not cid or cid not in _groups():
-        ev = x.get("event") or {}
-        return [{"who": ev.get("sender"), "time": "", "text": str(ev.get("content") or "")}]
-    r = A["run"]([A["DWS"], "chat", "message", "list", "--group", cid, "--limit", "20", "--format", "json"], timeout=60)
-    try:
-        msgs = json.loads(r.stdout).get("messages") or []
-    except (ValueError, AttributeError):
-        return [{"who": "（读取失败）", "time": "", "text": str(getattr(r, "stderr", "") or getattr(r, "stdout", ""))[:200]}]
-    rows = [{"who": m.get("sender"), "time": m.get("createTime", ""), "text": str(m.get("content") or m.get("text") or ""),
-             "mid": m.get("openMessageId") or m.get("messageId")} for m in msgs]
-    rows = sorted(rows, key=lambda m: m["time"])
     source = x.get("event") or {}
+    only = ([{"who": source.get("sender"), "time": _ev_time(source) or str(x.get("at") or ""), "text": str(source.get("content") or ""), "anchor": True}]
+            if source.get("content") else [])
+    if not cid or not str(cid).startswith("cid"):
+        return only
+    st = _ev_time(source)
+    start = _thread_start(st)
+    windows = [(start, "newer")] if start else []
+    if until and (not start or until[:16] > (_thread_start(st, -30) or "")[:16]):
+        windows.append((until, "older"))
+    msgs, seen, r, ok = [], set(), None, False
+    for t, way in windows or [("", "")]:
+        got, r = _list_msgs(cid, t, way)
+        if got is None:
+            continue
+        ok = True
+        for m in got:
+            k = m.get("openMessageId") or m.get("messageId") or (m.get("createTime"), m.get("content"))
+            if k not in seen:
+                seen.add(k); msgs.append(m)
+        if (until and way == "newer" and len(windows) == 1 and len(got) >= 20 and mid not in seen
+                and max(str(m.get("createTime") or "") for m in got)[:19] < until[:19]):
+            windows.append((until, "older"))                               # 12-10：第一段读满了还没到处理时刻，回复在后面，补读那一段
+    if not ok:
+        if info is not None:
+            info["failed"] = True                                          # 读取失败：详情里不能当成「回复已撤回」
+        if cid not in _groups():
+            return only
+        return [{"who": "（读取失败）", "time": "", "text": str(getattr(r, "stderr", "") or getattr(r, "stdout", ""))[:200]}]
+    rows = [{"who": m.get("sender"), "time": m.get("createTime", ""), "text": _msg_text(m),
+             "mid": m.get("openMessageId") or m.get("messageId"), "quote": _quote_of(m)} for m in msgs]
+    rows = sorted(rows, key=lambda m: m["time"])
     source_id = source.get("message_id") or source.get("messageId")
-    if source_id and not any(m.get("mid") == source_id for m in rows):
-        rows.insert(0, {"who": source.get("sender"), "time": source.get("create_time", ""),
-                        "text": str(source.get("content") or ""), "mid": source_id, "anchor": True})
+    if source_id and not any(m.get("mid") == source_id for m in rows):       # 原消息不在读到的这段里：按时间插进去（12-10：曾一律插在最前面，顺序乱）
+        row = {"who": source.get("sender"), "time": _ev_time(source), "text": str(source.get("content") or ""), "mid": source_id, "anchor": True}
+        rows.insert(next((i for i, m in enumerate(rows) if row["time"] and m.get("time") and m["time"] > row["time"]), len(rows) if row["time"] else 0), row)
     elif source_id:
         for m in rows:
             if m.get("mid") == source_id:
@@ -2033,7 +2113,7 @@ def history(cid):
         msgs = json.loads(r.stdout).get("messages") or []
     except (ValueError, AttributeError):
         return [{"who": "（读取失败）", "time": "", "text": str(getattr(r, "stderr", "") or "")[:200]}]
-    return sorted(({"who": m.get("sender"), "time": m.get("createTime", ""), "text": str(m.get("content") or m.get("text") or "")} for m in msgs), key=lambda m: m["time"])
+    return sorted(({"who": m.get("sender"), "time": m.get("createTime", ""), "text": _msg_text(m)} for m in msgs), key=lambda m: m["time"])
 
 
 def _plain(s):
@@ -2041,26 +2121,80 @@ def _plain(s):
     return re.sub(r"\s+", "", re.sub(r"<@[^>\s]*>?|@\S+", "", str(s or "")))
 
 
+def _core(s):
+    """比对用：去掉 @、空白、「建议回复：」「（补发 hh:mm）」这类前缀。"""
+    t = _plain(s)
+    return re.sub(r"^(?:建议回复[:：]|（补发[^）]*）|\(补发[^)]*\))+", "", t)
+
+
 def _mark_reply_and_source(th, reply):
-    """已处理详情：会话里那条发出的回复标绿（不再在末尾另贴一份）；没记原消息 ID 的（值守自动回复的留痕）
-    取回复前最近一条别人的消息当「被提及的原消息」标黄并定位（12-08 本人：点开详情要跳到对应消息、两种颜色）。"""
+    """已处理详情：会话里那条发出的回复标绿（不再在末尾另贴一份）；没记原消息 ID 的（值守自动回复的留痕），
+    回复引用了哪条就把那条标黄并定位，没引用（主动发的）不标（12-08 本人：两种颜色、能跳转；12-10 本人：按引用关系，不按 @ 猜）。"""
     me = reply.get("sender") or A["CFG"].get("my_name")
-    key = _plain(reply.get("content"))[:40]
-    idx = next((i for i in range(len(th) - 1, -1, -1) if not th[i].get("anchor") and key
-                and (th[i].get("mid") and th[i].get("mid") == reply.get("message_id") or _plain(th[i].get("text")).startswith(key))), None)
+    key = _core(reply.get("content"))[:24]
+    def same(m):                                                           # 记录里存的和实际发出的可能差个前缀（「建议回复：」「（补发 14:55）」、标题）：去掉后互相包含就算同一条（12-10 历史核对）
+        if m.get("mid") and m.get("mid") == reply.get("message_id"):
+            return True
+        t = _core(m.get("text"))
+        return bool(key) and m.get("who") == me and (key in t or (len(t) >= 12 and t[:24] in _core(reply.get("content"))))
+    def secs(t):
+        try:
+            return abs((dt.datetime.strptime(str(t)[:19], "%Y-%m-%d %H:%M:%S") - dt.datetime.strptime(str(reply.get("create_time"))[:19], "%Y-%m-%d %H:%M:%S")).total_seconds())
+        except ValueError:
+            return 1e9
+    # 12-10：有消息 ID 先按 ID 找；按文字找时完全相等的优先，还有多条取离记录时间最近的（短回复「收到」曾标到后面另一条）
+    idx = next((i for i, m in enumerate(th) if not m.get("anchor") and m.get("mid") and m.get("mid") == reply.get("message_id")), None)
     if idx is None:
-        th.append({"who": me, "time": reply.get("create_time", ""), "text": str(reply.get("content") or ""),
-                   "mid": reply.get("message_id"), "reply": True})
-        idx = len(th) - 1
+        cand = [i for i in range(len(th) - 1, -1, -1) if not th[i].get("anchor") and same(th[i])]
+        cand = [i for i in cand if _core(th[i].get("text")) == _core(reply.get("content"))] or cand
+        idx = min(cand, key=lambda i: secs(th[i].get("time"))) if cand else None
+    if idx is None and reply.get("create_time"):                         # 发出时改过字：记录时间前后 90 秒内我只发过一条，就是它
+        near = [i for i, m in enumerate(th) if m.get("who") == me and not m.get("anchor") and secs(m.get("time")) <= 90]
+        idx = near[0] if len(near) == 1 else None
+    if idx is None:                                                        # 会话里没读到：按时间插进去（12-10：曾贴在最后、不带时间）
+        row = {"who": me, "time": reply.get("create_time", ""), "text": str(reply.get("content") or ""),
+               "mid": reply.get("message_id"), "reply": True, "unread" if reply.get("unread") else "missing": True}   # 钉钉会话里没找到（撤回 / 发出时改过）：页面上写明；会话读取失败的另标 unread，不说撤回
+        idx = next((i for i, m in enumerate(th) if row["time"] and m.get("time") and m["time"] > row["time"]), len(th))
+        th.insert(idx, row)
     else:
         th[idx]["reply"] = True
-    if not any(m.get("anchor") for m in th):
-        before = [i for i in range(idx) if th[i].get("who") and th[i].get("who") != me and not th[i].get("reply")]
-        pick = next((i for i in reversed(before) if "<@" in str(th[i].get("text")) or (me and "@" + me in str(th[i].get("text")))), None)
-        if pick is None and before:
-            pick = before[-1]
-        if pick is not None:
-            th[pick]["anchor"] = True
+    if not any(m.get("anchor") for m in th) and not th[idx].get("missing"):   # 会话里没找到这条回复：没有依据，不猜原消息
+        # 12-10 本人：被提及的原消息 = 我这条回复引用的那条；没引用（我主动发的）就不标黄，打开时定位到发出的这条
+        q = th[idx].get("quote")
+        if not q:                                                          # 没用引用回复、而是「@某人 收到…」：回的是这个人在我之前最近的一条；【标题】开头的是主动发起的新话题，不标
+            text = str(th[idx].get("text") or reply.get("content") or "")
+            get = A.get("at_name_map")
+            names = get() if get else {}
+            whos = [names.get(i) for i in AT_ID_RE.findall(text) if names.get(i)] + re.findall(r"(?<![\w<])@([^\s@<>，,：:]{2,12})", re.sub(AT_ID_RE, "", text))
+            pick = None
+            if reply.get("dm"):                                            # 私聊：对方的话都是对我说的，回的是我之前对方最近的一条
+                pick = next((m for m in reversed(th[:idx]) if m.get("who") and m.get("who") != me and not m.get("reply")), None)
+            elif not _core(re.sub(AT_ID_RE, "", text)).startswith("【"):
+                if whos:
+                    before = [m for m in reversed(th[:idx]) if not m.get("reply") and m.get("who")]
+                    pick = next((m for m in before if m["who"] in whos), None)   # 12-10：全名相等优先（「@李明」曾落到李明亮）
+                    if not pick:                                           # 「@项目助手」= 项目助手；简称对得上不止一个人就不标
+                        pre = [m for m in before if any(m["who"].lower().startswith(w.lower()) for w in whos)]
+                        pick = pre[0] if len({m["who"] for m in pre}) == 1 else None
+                else:                                                      # 也没 @ 人（如「谢谢家佳，原因清楚了」）：回的是之前 30 分钟内最近一条 @ 我的（12-10 本人截图）
+                    mine = {i for i, n in names.items() if me and n == me}
+                    rt = str(th[idx].get("time") or "")
+                    def near(t):
+                        try:
+                            return not rt or not t or (dt.datetime.strptime(rt[:19], "%Y-%m-%d %H:%M:%S") - dt.datetime.strptime(str(t)[:19], "%Y-%m-%d %H:%M:%S")).total_seconds() <= 1800
+                        except ValueError:
+                            return True
+                    pick = next((m for m in reversed(th[:idx]) if m.get("who") != me and not m.get("reply") and near(m.get("time"))
+                                 and (me and "@" + me in str(m.get("text")) or any("<@" + i + ">" in str(m.get("text")) for i in mine))), None)
+            if pick:
+                pick["anchor"] = True
+        if q:
+            hit = next((m for m in th if m.get("mid") == q["mid"]), None)
+            if hit:
+                hit["anchor"] = True
+            else:                                                          # 被引用的那条不在读到的这段里：按时间插进去
+                row = {"who": q["who"], "time": q["time"], "text": q["text"], "mid": q["mid"], "anchor": True}
+                th.insert(next((i for i, m in enumerate(th) if row["time"] and m.get("time") and m["time"] > row["time"]), idx), row)
 
 
 def done_detail(no):
@@ -2089,9 +2223,17 @@ def done_detail(no):
             if r.get("编号") == no:
                 audit = r
     reply = rec.get("reply") or {}
-    th = thread(no, {"cid": rec.get("cid"), "event": rec.get("event") or {"sender": rec.get("who"), "content": rec.get("what")}})
-    if reply.get("content"):
-        _mark_reply_and_source(th, reply)
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(rec["ts"]))) if rec.get("ts") else ""
+    until = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(rec["ts"]) + 60)) if rec.get("ts") else ""
+    ev0 = rec.get("event") or ({} if rec.get("kind") == "auto" else {"sender": rec.get("who"), "content": rec.get("what")})   # 自动回复的留痕：what 是我发的话，不能当成对方原消息
+    info = {}
+    th = thread(no, {"cid": rec.get("cid"), "event": ev0}, until=until, mid=reply.get("message_id") or "", info=info)
+    if reply.get("content") or context.get("sent"):                      # 自动回复的留痕没有 reply.content，用实际发出的原文标绿
+        r0 = dict(reply) if reply.get("content") else {"content": context["sent"]}
+        r0.setdefault("create_time", when) if not r0.get("create_time") else None
+        r0["dm"] = bool(rec.get("cid")) and rec.get("cid") not in _groups()
+        r0["unread"] = bool(info.get("failed"))
+        _mark_reply_and_source(th, r0)
     commitment = context["commitment"]
     cpath = A.get("COMMITMENTS_PATH") or _p("logs", "commitments.json")
     if os.path.exists(cpath):
@@ -2105,7 +2247,7 @@ def done_detail(no):
             "sent": context["sent"], "sent_at": context["sent_at"], "confirm": ("改过草稿后确认发送" if "改成" in audit.get("确认方式", "") else "命令行确认发送" if "命令行" in audit.get("确认方式", "")
                         else "直接确认发送" if audit else "") + (f"（{audit.get('确认人')}）" if audit.get("确认人") else ""),
             "task_key": rec.get("task_key", ""), "related_events": rec.get("related_events", []), "commitment": commitment,
-            "thread": th}
+            "thread": th, "thread_failed": bool(info.get("failed"))}        # 读取失败的结果页面不缓存，下次点开重读
 
 
 def act(no, action, text="", via="console"):
@@ -3748,10 +3890,10 @@ function setStatus(no,kind,html){U(no).st=html?[kind,html]:null;render()}
 
 // ---------- 通知、已处理 ----------
 function noteCard(n,i){const id='n'+i+(n.notification_id||n.time||''),open=expanded.has(id),body=n.display_text||n.text||'';return `<article class="card note-card"><div class="c-head"><span class="who">${esc(String(n.title||'').replace(/^[^\w一-龥#]+/,''))}</span>${n.delivered===false?'<span class="tag t-red">钉钉没送达</span>':''}<span class="right"><span title="${esc(n.time)}">${rel(n.time)}</span></span></div><div class="c-msg readable${open?'':' clamp'}" style="font-size:14px">${readable(body)}</div>${isLong(body)?`<button class="link" onclick="toggleExp('${esc(id)}')">${open?'收起':'展开全文'}</button>`:''}</article>`}
-function doneCardH(d){const open=expanded.has('d'+d.no),det=doneCache.get(d.no);return `<article class="card k-done${convNo===d.no?' sel':''}${S&&S.multi_project?' pbar '+pcc(d.project_color):''}" tabindex="0" data-no="${esc(d.no)}" onclick="cardClick(event,'${d.no}')" onkeydown="if(event.key==='Enter'&&event.target===this)openConv('${d.no}')"><div class="c-head">${av(d.who)}<span class="who">${esc(d.who)}</span><span class="tag ${d.result==='已发送'?'t-ok':'t-gray'}">${esc(d.result)}</span>${d.commitment_status?`<span class="tag t-wait">${esc(execLabel(d.commitment_status))}</span>`:''}<span title="${esc(d.done)}">${rel(d.done)} 处理</span><span class="right"><span class="no">${esc(d.no)}</span></span></div>
+function doneCardH(d){const open=expanded.has('d'+d.no),det=doneCache.get(d.no);return `<article class="card k-done${convNo===d.no?' sel':''}${S&&S.multi_project?' pbar '+pcc(d.project_color):''}" tabindex="0" data-no="${esc(d.no)}" onclick="cardClick(event,'${d.no}')" onkeydown="if(event.key==='Enter'&&event.target===this)openConv('${d.no}')"><div class="c-head">${av(convTitle(d))}<span class="who">${esc(convTitle(d))}</span>${convWho(d)?`<span>${esc(convWho(d))}</span>`:''}<span class="tag ${d.result==='已发送'?'t-ok':'t-gray'}">${esc(d.result)}</span>${d.commitment_status?`<span class="tag t-wait">${esc(execLabel(d.commitment_status))}</span>`:''}<span title="${esc(d.done)}">${rel(d.done)} 处理</span><span class="right"><span class="no">${esc(d.no)}</span></span></div>
 <div class="c-msg clamp" style="-webkit-line-clamp:2">${esc(atText(d.what))}</div>${d.sent?`<div class="sent"><div class="l">已发出</div>${esc(atText(d.sent))}</div>`:`<div class="c-meta"><div><b>处理说明：</b>${esc(d.why)}</div></div>`}
 ${open?`<div class="c-meta">${det?`${det.group?`<div><b>群：</b>${esc(det.group)} · 收到 ${esc(det.at||'')}</div>`:''}<div><b>原消息：</b>${esc(atText(det.text))}</div>${det.reason?`<div><b>AI 判断：</b>${esc(det.reason)}</div>`:''}${det.confirm?`<div><b>确认方式：</b>${esc(det.confirm)}${det.sent_at?' · '+esc(det.sent_at):''}</div>`:''}${(det.qa||[]).map(q=>`<div class="qa"><b>问 AI：</b>${esc(q['问'])}<div class="readable">${readable(q['答'])}</div></div>`).join('')}`:'<div>正在读取…</div>'}</div>`:''}</article>`}
-async function toggleDone(no){const k='d'+no;if(expanded.has(k)){expanded.delete(k);return render()}expanded.add(k);render();if(!doneCache.has(no)){try{const d=await api('/api/done?no='+encodeURIComponent(no));if(d.no)doneCache.set(no,d)}catch(e){toast('读取失败：'+errText(e))}render()}}
+async function toggleDone(no){const k='d'+no;if(expanded.has(k)){expanded.delete(k);return render()}expanded.add(k);render();if(!doneCache.has(no)){try{const d=await api('/api/done?no='+encodeURIComponent(no));if(d.no&&!d.thread_failed)doneCache.set(no,d)}catch(e){toast('读取失败：'+errText(e))}render()}}
 
 // ---------- 总渲染 ----------
 function render(){if(!S)return;renderProjTabs();setupUI();const s=S,J=pend('judge'),D=pend('send'),over=[...J,...D].filter(c=>c.overdue).length,o=s.owner||{},oq=(o.queued||0)+(o.running||0),N=s.notifications||[];
@@ -3916,12 +4058,15 @@ finally{pendingActions.delete(no);render();tick()}}
 let convNo=null,convKind='',convReq=0;
 function cardClick(e,no){if(e.target.closest('button,a,input,textarea,select,label,summary,.c-ask'))return;openConv(no)}
 function markSel(){document.querySelectorAll('main .card').forEach(e=>e.classList.toggle('sel',e.dataset.no===convNo))}
-function bubbles(rows,source){return rows.map(m=>{const a=m.anchor||(!m.reply&&m.text&&source&&String(source).startsWith(String(m.text||'').slice(0,30)));return `<div class="bub${m.reply?' reply':a?' anchor':''}"${a?' data-anchor="1"':''}>${av(m.who)}<div class="b">${m.reply?'<div class="lab">已发送回复</div>':a?'<div class="lab">被提及的原消息</div>':''}<div class="w"><b>${esc(m.who)}</b><span>${esc((m.time||'').slice(5,16))}</span></div><div class="tx readable">${readable(m.text)}</div></div></div>`}).join('')}
-function scrollAnchor(){requestAnimationFrame(()=>{const b=$('cbody'),a=b.querySelector('[data-anchor]');if(a){a.scrollIntoView({block:'center'});a.classList.add('pulse')}else b.scrollTop=1e9})}
+function bubbles(rows,source){const guess=!rows.some(r=>r.anchor||r.reply);return rows.map(m=>{const a=m.anchor||(guess&&m.text&&source&&String(source).startsWith(String(m.text||'').slice(0,30)));return `<div class="bub${m.reply?' reply':a?' anchor':''}"${a?' data-anchor="1"':''}>${av(m.who)}<div class="b">${m.reply?(m.missing?'<div class="lab">已发送回复（会话里没找到这条，可能已撤回或发出时改过）</div>':m.unread?'<div class="lab">已发送回复（这次没读到会话消息，稍后再打开看）</div>':'<div class="lab">已发送回复</div>'):a?'<div class="lab">被提及的原消息</div>':''}<div class="w"><b>${esc(m.who)}</b><span>${esc((m.time||'').slice(5,16))}</span></div><div class="tx readable">${readable(m.text)}</div></div></div>`}).join('')}
+function isGroup(x){return !!(x&&x.group&&!String(x.group).startsWith('私聊'))}   // 12-10 本人：群消息标题写人名，像私聊
+function convTitle(x){return isGroup(x)?x.group:(x&&x.who)||''}
+function convWho(x){return isGroup(x)&&x.kind!=='auto'&&x.who?x.who:''}   // 群里的事：发消息的人写在群名后面（值守自动回复的留痕没有发消息的人）
+function scrollAnchor(){requestAnimationFrame(()=>{const b=$('cbody'),a=b.querySelector('[data-anchor]')||b.querySelector('.bub.reply');if(a){a.scrollIntoView({block:'center'});a.classList.add('pulse')}else b.scrollTop=1e9})}
 function showConv(){for(const x of ['panel','chatPanel'])$(x).classList.remove('on');$('mask').classList.remove('on');$('conv').classList.add('on');markSel()}
 function closeConv(silent){if(!$('conv').classList.contains('on')&&!convNo)return;$('conv').classList.remove('on');convNo=null;convKind='';convReq++;markSel()}
 async function openConv(no){if(!S)return;const c=findItem(no);if(!c)return openDoneConv(no);convNo=no;convKind=c._k;const r=++convReq;showConv();
-$('cav').innerHTML=av(c.who);$('ctitle').textContent=c.who;$('csub').textContent=`${c.group||'私聊'} · ${no} · ${c.at}`;
+$('cav').innerHTML=av(convTitle(c));$('ctitle').textContent=convTitle(c);$('csub').textContent=`${convWho(c)?convWho(c)+' · ':isGroup(c)?'':(c.group||'私聊')+' · '}${no} · ${c.at}`;
 $('cbody').innerHTML='<div class="skeleton short"></div><div class="skeleton"></div><div class="skeleton"></div>';$('cfoot').innerHTML='';$('cfoot')._h=null;convFoot();
 try{const t=await api('/api/thread?no='+encodeURIComponent(no));if(r!==convReq)return;$('cbody').innerHTML=bubbles(t,c.text)+(c.reason?`<div class="cnote"><b>AI 判断：</b>${esc(c.reason)}</div>`:'');scrollAnchor()}
 catch(e){if(r===convReq)$('cbody').innerHTML='<div class="empty">读取会话失败：'+esc(errText(e))+'<br>卡片上的按钮照常可用</div>'}}
@@ -3937,9 +4082,9 @@ const u=U(no),st=$('convSt');st.className='c-status'+(u.st?' '+u.st[0]:'');setHT
 function toggleConvAsk(){const a=$('convAsk');a.hidden=!a.hidden;convFoot();if(!a.hidden)$('convAskQ').focus()}
 function askConv(){const no=convNo,q=$('convAskQ'),t=q?q.value.trim():'';if(!t)return setStatus(no,'err','先写下要问 AI 的问题');go(no,'ask',t).then(()=>{if(q)q.value='';if($('convAsk'))$('convAsk').hidden=true;convFoot()})}
 async function openDoneConv(no){const d0=S.done.find(x=>x.no===no);if(!d0)return;convNo=no;convKind='done';const r=++convReq;showConv();
-$('cav').innerHTML=av(d0.who);$('ctitle').textContent=d0.who;$('csub').textContent=`${no} · ${d0.done} 处理`;$('cbody').innerHTML='<div class="skeleton short"></div><div class="skeleton"></div>';$('cfoot').innerHTML='';$('cfoot')._h=null;
-try{const d=doneCache.get(no)||await api('/api/done?no='+encodeURIComponent(no));if(r!==convReq)return;if(!d.no)throw Error('没找到这条记录');doneCache.set(no,d);
-$('csub').textContent=`${d.group||''} · ${no} · 收到 ${d.at||''} · 处理 ${d.done||''}`;$('cbody').innerHTML=bubbles(d.thread||[],d.text)+(d.reason?`<div class="cnote"><b>AI 判断：</b>${esc(d.reason)}</div>`:'')+(d.qa||[]).map(q=>`<div class="cnote"><b>问 AI：</b>${esc(q['问'])}<div class="readable">${readable(q['答'])}</div></div>`).join('');
+$('cav').innerHTML=av(convTitle(d0));$('ctitle').textContent=convTitle(d0);$('csub').textContent=`${no} · ${d0.done} 处理`;$('cbody').innerHTML='<div class="skeleton short"></div><div class="skeleton"></div>';$('cfoot').innerHTML='';$('cfoot')._h=null;
+try{const d=doneCache.get(no)||await api('/api/done?no='+encodeURIComponent(no));if(r!==convReq)return;if(!d.no)throw Error('没找到这条记录');if(!d.thread_failed)doneCache.set(no,d);
+$('ctitle').textContent=convTitle({...d0,...d});$('csub').textContent=`${convWho({...d0,...d})?convWho({...d0,...d})+' · ':''}${no} · 收到 ${d.at||''} · 处理 ${d.done||''}`;$('cbody').innerHTML=bubbles(d.thread||[],d.text)+(d.reason?`<div class="cnote"><b>AI 判断：</b>${esc(d.reason)}</div>`:'')+(d.qa||[]).map(q=>`<div class="cnote"><b>问 AI：</b>${esc(q['问'])}<div class="readable">${readable(q['答'])}</div></div>`).join('');
 $('cfoot').innerHTML=d.sent?`<div class="sent"><div class="l">已发出${d.sent_at?' · '+esc(d.sent_at):''}</div>${esc(atText(d.sent))}</div>${d.confirm?`<div class="cl" style="margin-top:6px">确认方式：${esc(d.confirm)}</div>`:''}`:`<div class="cl">处理说明</div><div class="readable">${readable(d.why)}</div>`;scrollAnchor()}
 catch(e){if(r===convReq)$('cbody').innerHTML='<div class="empty">读取失败：'+esc(errText(e))+'</div>'}}
 

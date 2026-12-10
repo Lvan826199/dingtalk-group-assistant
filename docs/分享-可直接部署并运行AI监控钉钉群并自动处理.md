@@ -2,7 +2,7 @@
 
 > **直接开始**：把本文件拖给自己的 AI 助手，发「开始」。AI 先看本机是不是已经装过：没装过就按第二节从头安装（没有安装包，程序全文在第三节，AI 照原文写入）；已经装过就走第二节「第 0 步」里的「覆盖升级」，不重走初始化。
 >
-> 作者：梦无矶　版本：v4.1 2026-12-09.2（多项目、每群单独设置、在 Claude/Codex 会话里处理、超时按钮卡片）　适用：Windows / macOS / Linux。
+> 作者：梦无矶　版本：v4.1 2026-12-10（多项目、每群单独设置、在 Claude/Codex 会话里处理、超时按钮卡片）　适用：Windows / macOS / Linux。
 >
 > **已经装过**：收到新版本时在提醒群回「升级」即可（程序内升级：助手自己下载、校验、替换程序、重启；助手启动和 `agent.py check` 都会检查钉钉 CLI：低于 v1.0.71 时，启动时每天最多自动升一次（升级期间启动会稍等），后台在运行时 check 只提示、不升级，提示没升上去再手动运行 `dws upgrade -y`）；回「升级」用不了时（3.1 之前的老版本、升级地址失效、升级报错），把最新的本文件拖给 AI 助手发「升级」，AI 按「覆盖升级」只替换程序文件。配置、记忆、草稿、工作手册、角色职责库、留痕和日志都保留；新规则与个人设置冲突时，AI 必须逐条请本人决定。
 
@@ -385,7 +385,7 @@ for _s in (sys.stdout, sys.stderr):   # 12-01 一位同事 BUG-9：Windows 中�
     except (AttributeError, ValueError):
         pass
 
-VERSION = "v4.1 2026-12-09.2"          # 对外只叫 v4.1（大版本），发新版只改日期；升级比较时日期编成第三段（v4.0.20261202，见 _ver / tools/build_package.py wire_version）
+VERSION = "v4.1 2026-12-10"          # 对外只叫 v4.1（大版本），发新版只改日期；升级比较时日期编成第三段（v4.0.20261202，见 _ver / tools/build_package.py wire_version）
 HOME = os.path.dirname(os.path.abspath(__file__))
 # 本地随包模块；也支持 python -I agent.py 的手动安装 / 验收。
 if HOME not in sys.path:
@@ -573,6 +573,24 @@ def check_numbers(cfg):
 
 
 CFG_NOTES += check_numbers(CFG)
+
+
+def check_window(cfg):
+    """监听时段启动时校验：手写的「9:00」补成「09:00」（时段按文字比较，不补零会被当成跨夜，凌晨也在监听）；不是时间的按默认。"""
+    w = cfg.get("window")
+    try:
+        fixed = ["%02d:%02d" % (int(h), int(m)) for h, m in (re.fullmatch(r"\s*(\d{1,2})[:：](\d{2})\s*", str(x)).groups() for x in w)]
+        if len(fixed) != 2 or any(x > "23:59" or x[3:] > "59" for x in fixed):
+            raise ValueError
+    except (TypeError, ValueError, AttributeError):
+        cfg["window"] = list(DEFAULTS["window"])
+        return [f"监听时段 window 的值「{w}」不是有效时间，这次按默认 {'–'.join(DEFAULTS['window'])} 运行；请改 config.json"]
+    if fixed != w:
+        cfg["window"] = fixed
+    return []
+
+
+CFG_NOTES += check_window(CFG)
 import package_runtime as _PR
 OLD_RUNTIME = not hasattr(_PR, "unpack_bundled")   # 新 agent.py 配了 3.5 的 package_runtime.py（只换了一半）：不解包，启动后在提醒群说明（U1）
 if not OLD_RUNTIME and any(not os.path.exists(os.path.join(HOME, n)) for n in getattr(_PR, "BUNDLED_MODULES", ())):
@@ -741,6 +759,9 @@ def ai_exec(prompt, timeout=300, images=None, verify=False):
     if CFG.get("ai_fallback") is False:
         runtime_alert("ai-empty", "⚠️ AI 判断没有结果", event_context(getattr(JOB_CONTEXT, "event", {})) + "\n主引擎：" + name + f"\n错误：{STATE.get('ai_last_error') or '没有输出'}\n已保留事项等待处理。")
         return text
+    tried = False
+    if deadline - time.monotonic() < 30:                                   # 主 AI 卡到把时间用完：给备用另算一段（最多 150 秒），否则一个都试不了
+        deadline = time.monotonic() + max(60, min(timeout // 2, 150))
     for k in AI_PRESETS:
         remaining = int(deadline - time.monotonic())
         if remaining <= 0:
@@ -748,6 +769,7 @@ def ai_exec(prompt, timeout=300, images=None, verify=False):
         n2, a2, h2 = ai_engine(only=k)
         if not a2 or n2 == name:
             continue
+        tried = True
         log(name, "没结果，改用备用", n2)
         text = _ai_once(n2, with_code_dirs(n2, a2), h2, prompt, remaining, images)
         if text.strip():
@@ -756,7 +778,7 @@ def ai_exec(prompt, timeout=300, images=None, verify=False):
                 notify("🔁 判断用的 AI 换成了备用", f"{name} 没给出结果（没装好、报错或卡住），这次改用 {n2}。经常这样的话，检查一下 {name} 在终端里能不能用。今天不再重复提醒。")
             return text
     if not text.strip():
-        runtime_alert("ai-empty", "⚠️ AI 判断超时或失败", event_context(getattr(JOB_CONTEXT, "event", {})) + f"\n主引擎：{name}\n已尝试备用引擎：是\n最后的错误：{STATE.get('ai_last_error') or '没有输出'}\n事项会保留在操作台等待人工判断；请在本机检查 AI 登录、网络或额度。")
+        runtime_alert("ai-empty", "⚠️ AI 判断超时或失败", event_context(getattr(JOB_CONTEXT, "event", {})) + f"\n主引擎：{name}\n已尝试备用引擎：{'是' if tried else '否（主引擎用完了时间，或没有装别的 AI）'}\n最后的错误：{STATE.get('ai_last_error') or '没有输出'}\n事项会保留在操作台等待人工判断；请在本机检查 AI 登录、网络或额度。")
     return text
 
 
@@ -1011,7 +1033,7 @@ OWNER_LOG = os.path.join(HOME, "logs", "owner-commands.jsonl")
 NOTIFICATION_LOCK = threading.RLock()
 NOTIFICATION_LOG = os.path.join(HOME, "logs", "notifications.jsonl")
 NOTIFICATION_IDS = None
-SEEN, SENT, LOCK = set(), [], threading.Lock()
+SEEN, SENT, LOCK = set(), [], threading.RLock()   # 可重入：主线程正写日志时收到退出信号，清理里再写日志不会锁死自己
 LOG = open(os.path.join(HOME, "logs", dt.date.today().isoformat() + ".log"), "a", encoding="utf-8")
 STATE = {"calls": 0, "todo_t": 0, "todo": ""}
 FAILS = {}
@@ -1220,6 +1242,27 @@ def remember_out(text, receipt="", cid=""):
             log("自己发出的消息记录没保存", type(ex).__name__)
 
 
+def forget_out(texts, cid=""):
+    """发送失败：把发前记下的文字撤掉。"""
+    with OUT_LOCK:
+        _out_load()
+        hit = [OUT.pop(_out_key(cid, t), None) for t in texts if t]
+        if any(hit):
+            try:
+                save_json(_out_path(), {"texts": OUT, "ids": OUT_IDS}, ensure_ascii=False)
+            except OSError:
+                pass
+
+
+def _out_near(mine, k):
+    """15 分钟内的文字兜底：收到的是「@某人 + 发出的原文」，或两段差不多一样长（差 @ 的写法）；
+    短短一句「收到」被另一句长话包含不算，那是本人亲手回的。"""
+    if mine.endswith(k) and mine[:-len(k)].startswith(("@", "<@")):
+        return True
+    a, b = sorted((mine, k), key=len)
+    return len(a) >= 10 and len(a) >= 0.8 * len(b) and a in b
+
+
 def sent_by_assistant(e):
     """这条是不是助手自己用本人身份发出去的：回执消息 ID 对得上为准；文字兜底只在同一会话、且发送人是本人或认不出发送人时用
     （12-02 终审 S2：以前不分会话、不分发送人，同事把助手说过的话再说一遍也被丢掉）。15 分钟内文字互相包含也算（发出时可能补了 @ 前缀）。"""
@@ -1234,7 +1277,7 @@ def sent_by_assistant(e):
     recent = {k[len(prefix):]: t for k, t in list(OUT.items()) if k.startswith(prefix) and now - t < OUT_KEEP}
     if mine in recent:
         return True
-    return any(mine in k or k in mine for k, t in recent.items() if now - t < 900)
+    return any(_out_near(mine, k) for k, t in recent.items() if now - t < 900)
 
 
 def fill_open_id():
@@ -1854,6 +1897,7 @@ def merge_or_send(kind, title, text, pid):
         if not buf:
             buf = MERGE_BUF[pid] = {"first": now, "pid": pid, "items": []}
         buf["items"].append((str(title), event_group(getattr(JOB_CONTEXT, "event", {}) or {}), str(text)))
+        buf.pop("tries", None)                                           # 新来的提醒不继承之前失败的次数，否则只试一次就被丢
         _merge_save()
     return True
 
@@ -2698,11 +2742,25 @@ def same_task_hint(no):
     return f"\n与 {old} 可能是同一件事（没有合并：各自的草稿只发回各自的会话）" if old else ""
 
 
-def console_closed_records():
+def jsonl_tail(path, n):
+    """读 jsonl 最后 n 行；写到一半的坏行、不是对象的行跳过，不让一行坏掉整份当空。"""
     try:
-        return [json.loads(l) for l in open(os.path.join(HOME, "logs", "closed.jsonl"), encoding="utf-8").read().splitlines()[-300:] if l.strip()]
-    except (OSError, ValueError):
+        lines = open(path, encoding="utf-8", errors="replace").read().splitlines()[-n:]
+    except OSError:
         return []
+    out = []
+    for l in lines:
+        try:
+            r = json.loads(l) if l.strip() else None
+        except ValueError:
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+    return out
+
+
+def console_closed_records():
+    return jsonl_tail(os.path.join(HOME, "logs", "closed.jsonl"), 300)
 
 
 def closed_rec(no):
@@ -2717,9 +2775,8 @@ RECEIPT_WAIT = 60
 def duty_answered_since(ts):
     """值守用机器人回本人时（notify_user.py）写 logs/duty_robot.jsonl；ts 之后有一条就算已回。"""
     try:
-        rows = open(os.path.join(HOME, "logs", "duty_robot.jsonl"), encoding="utf-8").read().splitlines()[-30:]
-        return any(json.loads(l).get("ts", 0) >= ts for l in rows if l.strip())
-    except (OSError, ValueError):
+        return any(float(r.get("ts") or 0) >= ts for r in jsonl_tail(os.path.join(HOME, "logs", "duty_robot.jsonl"), 30))
+    except (TypeError, ValueError):
         return False
 
 
@@ -2838,35 +2895,39 @@ def _replied_path():
     return os.path.join(HOME, "logs", "replied.json")
 
 
+REPLIED_LOCK = threading.RLock()   # 多路监听 / 补读线程同时记、同时查
+
+
 def _replied_load():
-    if not REPLIED:   # 重启后从磁盘恢复：否则重启后补读到的旧消息又会出草稿（11-23 #pWn7A）
-        try:
-            REPLIED.update(json.load(open(_replied_path(), encoding="utf-8")))
-        except (OSError, ValueError):
-            pass
-    return REPLIED
+    with REPLIED_LOCK:
+        if not REPLIED:   # 重启后从磁盘恢复：否则重启后补读到的旧消息又会出草稿（11-23 #pWn7A）
+            try:
+                REPLIED.update(json.load(open(_replied_path(), encoding="utf-8")))
+            except (OSError, ValueError):
+                pass
+        return REPLIED
 
 
 def mark_replied(mid):
     if not mid:
         return
-    r = _replied_load(); r[mid] = time.time()
-    keep = {k: v for k, v in r.items() if time.time() - v < 6 * 3600}
-    REPLIED.clear(); REPLIED.update(keep)
-    try:
-        os.makedirs(os.path.dirname(_replied_path()), exist_ok=True)
-        save_json(_replied_path(), keep)
-    except OSError:
-        pass
+    with REPLIED_LOCK:
+        r = _replied_load(); r[mid] = time.time()
+        keep = {k: v for k, v in r.items() if time.time() - v < 6 * 3600}
+        REPLIED.clear(); REPLIED.update(keep)
+        try:
+            os.makedirs(os.path.dirname(_replied_path()), exist_ok=True)
+            save_json(_replied_path(), keep)
+        except OSError:
+            pass
 
 
 def duty_replied(e, since=None):
     """值守程序已用本人身份在同一会话回了这条（引用它，或 @ 了发消息的人），助手就别再出一份草稿（3.4.2：11-25 值守 11:03 已回 项目助手，
     助手 11:04 又出草稿 #1125-3，本人确认后两条说法打架）。值守发前写 logs/duty_outbox.jsonl：{ts, cid, text, reply_to?}。"""
     e = e or {}
-    try:
-        rows = [json.loads(l) for l in open(os.path.join(HOME, "logs", "duty_outbox.jsonl"), encoding="utf-8").read().splitlines()[-100:] if l.strip()]
-    except (OSError, ValueError):
+    rows = jsonl_tail(os.path.join(HOME, "logs", "duty_outbox.jsonl"), 100)
+    if not rows:
         return None
     try:
         start = float(since or e.get("_t") or int(e.get("event_time") or 0) / 1000 or 0)
@@ -2902,7 +2963,9 @@ def close_by_conversation(cid, reply_event=None):
     else:
         hit = []
     if not hit:
-        ids = set(TASK_ID.findall(str((reply_event or {}).get("content") or "")))
+        # 开头【…】标题里的单号不算（主动发的通知固定带总单号，如【OPS-1999-018｜…】，以前会把群里提到这个单号的事全关掉）
+        body = re.sub(r"^\s*(?:<@[^>]+>\s*|@\S+\s+)*【[^】]*】", "", str((reply_event or {}).get("content") or ""))
+        ids = set(TASK_ID.findall(body))
         ids |= set(TASK_ID.findall(str(quote_of(reply_event).get("content") or "")))
         if ids:
             hit = [(no, x) for no, x in items if ids & set(TASK_ID.findall(str((x.get("event") or {}).get("content") or x.get("what") or "")))]
@@ -3836,7 +3899,7 @@ def group_members(cid):
     return data
 
 
-AT_TYPED_RE = re.compile(r"(?<![\w.<])@(?!所有人|全体成员)(?=\S)")
+AT_TYPED_RE = re.compile(r"(?<![A-Za-z0-9._%+\-<])@(?!所有人|全体成员)(?=\S)")   # 前面紧贴汉字也算 @（「麻烦@张三」）；邮箱、<@id> 不算
 
 
 def typed_mentions(e, text):
@@ -4096,6 +4159,13 @@ def _confirm_one(no, act="send", new_text=None, auto=False, from_owner=False):
                 notify(f"{no} 之前已经处理过（{str(done.get('why') or '已处理')[:60]}），这次没有发", "这次什么都没动。")
             return
         notify(f"❓ 没找到草稿 {no}", "可能已经发过或删了；看还有哪些：在提醒群发「草稿」两个字。"); return
+    if d.get("sent"):                                                  # 上次已经发出、只是草稿文件没删掉：不再发第二遍
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+        notify(f"{no} 之前已经发出，这次没有再发", "这次什么都没动。")
+        return
     m = act == "rewrite" and str(new_text or "").strip()
     if from_owner and not m and d.get("updated") and d.get("notified") is False:
         # 12-03：对方补充后草稿更新了，新卡片还在合并缓冲 / 没发出去，本人回的「可以发送」看的是旧版：不发，立刻补发新卡片
@@ -4122,15 +4192,19 @@ def _confirm_one(no, act="send", new_text=None, auto=False, from_owner=False):
                + ("要发先在操作台把私聊改成「需要回复时写草稿」，" if is_dm(ev) else f"要发先回「{event_group(ev)} 可发草稿」（或在操作台改监听设置），")
                + f"再回「{no} 可以发送」；不要了回「{no} 不发」。")
         return "dm_remind" if is_dm(ev) else "readonly"               # 调用方（操作台 / 会话）据此显示具体原因
-    if m:                                                              # 本人自己写的正文：手打的 @姓名 换成真实提及；对不上不发、草稿保留（12-03 合并上游 186e15d）
+    if m or d.get("stashed"):                                          # 本人自己写的正文（改成 / 暂存）：手打的 @姓名 换成真实提及；对不上不发、草稿保留（12-03 合并上游 186e15d）
         try:
-            d["draft"], typed = typed_mentions(ev, m)
+            d["draft"], typed = typed_mentions(ev, m or str(d.get("draft") or ""))
         except ValueError as ex:
             notify(f"{no} {ex}", "草稿保留，没有改动。")
             return "mention:" + f"{no} {ex}"
-        if typed:
-            d["at_ids"] = list(dict.fromkeys((d.get("at_ids") or []) + typed))
-            save_json(f, d, ensure_ascii=False, indent=1)
+        # 改的内容先落盘：发送失败后「重发」发的是改过的这版，不是原来的 AI 草稿；上一次改写手打的 @ 这次没写就去掉
+        base = [u for u in (d.get("at_ids") or []) if u not in (d.get("at_typed") or [])]
+        d["at_ids"] = list(dict.fromkeys(base + typed)); d["at_typed"] = typed
+        for k in ("at_ids", "at_typed"):
+            if not d[k]:
+                d.pop(k)
+        save_json(f, d, ensure_ascii=False, indent=1)
     done = None if m else duty_replied(d.get("event"), since=os.path.getmtime(f))
     if done:                                                           # 出草稿后值守已经回了：不再用本人身份发第二遍（3.4.2）
         head = event_context(d.get("event"), no) + f"\n值守 {dt.datetime.fromtimestamp(done['ts']):%H:%M} 已在原会话回复：{str(done.get('text') or '')[:120]}\n这份草稿先没发。"
@@ -4140,27 +4214,42 @@ def _confirm_one(no, act="send", new_text=None, auto=False, from_owner=False):
     if d.pop("stashed", None):                                         # 本人单独确认发了：去掉暂存标记（发送失败草稿保留时也不再算暂存）
         disk = json.load(open(f, encoding="utf-8")); disk.pop("stashed", None)
         save_json(f, disk, ensure_ascii=False, indent=1)
+    if not auto:
+        with LOCK:
+            SEND_FAIL_BY_NO.pop(no, None)                              # 本人点的重发又失败：要再告诉他，不按 30 分钟去重
     try:
         reply(d["event"], d["draft"], keep_draft=False, at_ids=d.get("at_ids"), no=no)
-        st = d.get("sticker") if CFG.get("emoji") else ""
-        if st:
-            send_sticker(d["event"], st)
-        audit(no, d["event"], d["draft"], "自动回复（本群已开启）" if auto else text, sticker=st, reason=d.get("reason", ""))
-        # 先写“已处理”和发送留痕，再删草稿；这样旧版/异常进程不会把已发消息重新显示在“要你判断”。
-        open_close(no, ("自动回复：" if auto else "已按你确认发出" + ("（草稿较长，已全文发出）" if d.get("notified") == "partial" and not m else "") + "：") + d["draft"][:100])
-        if os.path.exists(f):
-            os.remove(f)
-        return True
     except SendFailed:
         return False                                               # 已用机器人通知过；草稿还在，恢复后再回「可以发送」
     except Exception as ex:
         runtime_alert("confirmed-command", f"⚠️ {no} 确认指令处理失败", event_context(d.get("event"), no) + f"\n你的指令：{text}\n错误：{report_text(repr(ex), 240)}\n草稿保留，尚未确认发送；请指导修复，勿重复发送。")
         return False
+    # 消息已经发出：后面的收尾（表情、留痕、关事项、删草稿）各自兜底，哪步出错都不能再当成「没发出」，否则再确认会重复发
+    st = d.get("sticker") if CFG.get("emoji") else ""
+    why = ("自动回复：" if auto else "已按你确认发出" + ("（草稿较长，已全文发出）" if d.get("notified") == "partial" and not m else "") + "：") + d["draft"][:100]
+    # 先写“已处理”和发送留痕，再删草稿；这样旧版/异常进程不会把已发消息重新显示在“要你判断”。
+    for name, step in (("表情", lambda: st and send_sticker(d["event"], st)),
+                       ("留痕", lambda: audit(no, d["event"], d["draft"], "自动回复（本群已开启）" if auto else text, sticker=st, reason=d.get("reason", ""))),
+                       ("关事项", lambda: open_close(no, why))):
+        try:
+            step()
+        except Exception as ex:
+            log("消息已发出，收尾没做完", no, name, repr(ex)[:200])
+    try:
+        if os.path.exists(f):
+            os.remove(f)
+    except OSError as ex:                                              # Windows 上草稿正被读着删不掉：记上已发，再确认也不会重复发
+        log("消息已发出，草稿没删掉", no, type(ex).__name__)
+        try:
+            d["sent"] = time.time(); save_json(f, d, ensure_ascii=False, indent=1)
+        except OSError:
+            pass
+    return True
 
 
 def list_drafts_to_group():
     """「待回复」/「草稿」：列出全部没处理完的事，有草稿（含暂存）的带上草稿内容。"""
-    drafts = {d.get("todo"): d["draft"] for d in (json.load(open(f, encoding="utf-8")) for f in glob.glob(os.path.join(HOME, "drafts", "*.json")))}
+    drafts = {d.get("todo"): str(d.get("draft") or "") for d in _all_drafts()}   # 坏草稿文件跳过，不让整条指令失败
     rows = [f"{no} {x['at']} {x['who']}：{x['what'][:40]}" + (f" → 草稿：{drafts[no][:60]}" if no in drafts else "（还没草稿）")
             for no, x in _open_load().items()]
     link = ""
@@ -4490,7 +4579,7 @@ def _backfill_round(start, since):
             continue
         now = dt.datetime.now()
         cursor = since.get(cid, start)
-        ok = True
+        ok, more = True, False
         for _page in range(5):
             r = run([DWS, "chat", "message", "list", "--group", cid, "--time", f"{cursor:%Y-%m-%d %H:%M:%S}", "--direction", "newer", "--limit", "50"], timeout=60)
             try:
@@ -4531,8 +4620,11 @@ def _backfill_round(start, since):
             if nxt <= cursor:
                 break
             cursor = nxt
+            more = _page == 4                                          # 翻满 5 页还有：下一轮从读到的地方接着读，不跳到现在
         if ok:
-            since[cid] = now - dt.timedelta(minutes=2)
+            since[cid] = min(cursor, now - dt.timedelta(minutes=2)) if more else now - dt.timedelta(minutes=2)
+            if more:
+                log("补读没读完，下一轮接着读", name, f"{cursor:%H:%M:%S}")
 
 
 def looks_like_json_event(line):
@@ -5005,10 +5097,32 @@ def flush_send_failures(force=False):
     return len(rows)
 
 
+def sent_in_conversation(e, text, since):
+    """发送没等到回执时回原会话查一眼：since 之后有没有本人发的、内容就是这段话的消息。查不了就当没有。"""
+    want = re.sub(r"\s+", "", str(text or ""))
+    if not want:
+        return False
+    cid = e.get("conversation_id") or ""
+    try:
+        where = ["--conversation-id", cid] if is_dm(e) else ["--group", cid]
+        r = run([DWS, "chat", "message", "list"] + where + ["--time", f"{dt.datetime.fromtimestamp(since - 5):%Y-%m-%d %H:%M:%S}", "--direction", "newer", "--limit", "50"], timeout=30)
+        msgs = json.loads(r.stdout).get("messages") or [] if r.returncode == 0 else []
+        for m in msgs:
+            if not isinstance(m, dict):
+                continue
+            got = re.sub(r"\s+", "", str(m.get("content") or m.get("text") or ""))
+            if got.endswith(want) and is_me({**m, "conversation_id": cid}):   # 发出时前面可能补了 @
+                return True
+    except Exception as ex:
+        log("发送后回查会话没查成", type(ex).__name__)
+    return False
+
+
 def reply(e, text, keep_draft=True, at_ids=None, no=""):
     text = tidy(text)
+    sent_texts = [text]
     remember_out(text, cid=e.get("conversation_id"))
-    if is_dm(e):                                                         # 私聊：按单聊对象发（草稿由本人确认才会走到这里）；@ 只对群有意义
+    if is_dm(e):                                                        # 私聊：按单聊对象发（草稿由本人确认才会走到这里）；@ 只对群有意义
         sid = e.get("sender_open_dingtalk_id") or e.get("senderId") or ""
         body, stdin = dws_body("--text", text)
         args = [DWS, "chat", "+messages-send", "--identity", "user"] + (["--open-dingtalk-id", sid] if sid else ["--chat-id", e["conversation_id"]]) + body
@@ -5016,21 +5130,33 @@ def reply(e, text, keep_draft=True, at_ids=None, no=""):
         # 当前 CLI 的普通引用会把附加 @ 留成原始标记；高级群发送已实测会生成真实提及。
         missing = [uid for uid in at_ids if "<@" + uid + ">" not in text]   # 正文已写的不再补（12-01 梦无矶：@ 出现两次）
         text = (" ".join("<@" + uid + ">" for uid in missing) + "\n\n" + text) if missing else text
+        sent_texts.append(text)
         remember_out(text, cid=e.get("conversation_id"))
         body, stdin = dws_body("--text", text)
         args = [DWS, "chat", "+messages-send", "--identity", "user", "--group", e["conversation_id"]] + body + ["--at-open-dingtalk-ids", ",".join(at_ids)]
     else:
         body, stdin = dws_body("--content", text)
         args = [DWS, "chat", "+messages-reply", "--conversation-id", e["conversation_id"], "--message-id", e["message_id"]] + body
-    r = run(args + ["--uuid", f"qa-agent-{time.time_ns()}", "--wait-delivery", "--yes", "--format", "json"], timeout=60, **({"input": stdin} if stdin is not None else {}))
+    # 幂等键按「会话 + 回的哪条 + 编号 + 正文」算：同一件事同样的话重发，钉钉那边只算一条（以前每次换新键，超时后重发会在群里出现两条）
+    key = hashlib.sha1("\x1f".join(str(x or "") for x in (e.get("conversation_id"), e.get("message_id"), no, text)).encode("utf-8")).hexdigest()[:24]
+    began = time.time()
+    r = run(args + ["--uuid", "qa-agent-" + key, "--wait-delivery", "--yes", "--format", "json"], timeout=60, **({"input": stdin} if stdin is not None else {}))
     out = r.stdout or ""
-    if r.returncode != 0 or not (re.search(r'"(success|ok)":\s*true', out) or re.search(r'"deliveryStatus":\s*"delivered"', out)):
+    good = r.returncode == 0 and bool(re.search(r'"(success|ok)":\s*true', out) or re.search(r'"deliveryStatus":\s*"delivered"', out))
+    unsure = not good and r.returncode in (0, 124)                    # 等回执超时 / 命令跑完但没说送达：可能其实发出去了
+    if unsure and sent_in_conversation(e, sent_texts[0], began):
+        log("发送没等到回执，会话里已经有这条，按已发出处理", no, e.get("conversation_id"))
+        good = True
+    if not good:
         err = re.search(r'"message":\s*"([^"]*)', out + (r.stderr or ""))
         err = err.group(1) if err else (out or r.stderr or "")[:200]
+        if unsure:
+            err = "没等到钉钉的发送回执，不确定有没有发出：先到原会话看一眼，没有再重发。" + err
         if keep_draft:                                                   # 发不出去的回复存成草稿，恢复后一句话重发
             name = save_draft(e, text); no = open_add(e, "draft", "发送失败待重发：" + text[:20])
             dd = json.load(open(os.path.join(HOME, "drafts", name), encoding="utf-8")); dd["todo"] = no
             save_json(os.path.join(HOME, "drafts", name), dd, ensure_ascii=False, indent=1)
+        forget_out(sent_texts, cid=e.get("conversation_id"))            # 没发出去：本人随后手动发同样的话，要认成他亲自回的
         send_failed(e, text, err, no)
         status_event("发送失败", f"{no}：{err}；草稿保留，尚未发出", event=e)
         raise SendFailed("回复失败：" + err)
@@ -5217,6 +5343,7 @@ TAKEOVER_TTL = 600            # 心跳超过 10 分钟 = 会话离线，退回�
 TK_UNTAKEN = 900              # 消息事件 15 分钟没被会话领走 → 这一条退回助手
 TK_UNSUBMITTED = 1200         # 领走 20 分钟没交回 → 这一条退回助手
 TK_APPROVAL = 600             # 本人交代的事领走 10 分钟没汇报（心跳正常、没登记批准钩子）→ 提醒「可能在等你批准」
+TK_REDELIVER = 120            # 领走 2 分钟没交回（回包可能被打断丢了）→ 会话再领时重发一次；不重置上面几个计时
 TK_WAIT_MAX = 50              # 长等待最多 50 秒（Codex 的工具超时短）
 TK_KEEP = 86400               # 处理完的事件留 1 天（去重、补充消息找原稿用）
 TK_FOCUS = 600                # 「刚在聊的事」「最近提醒的项目」看最近 10 分钟
@@ -5259,7 +5386,26 @@ def _tk_load():
             return
         data = load_state_file(TAKEOVER_PATH) or {}
         TK["leases"] = {k: v for k, v in data.items() if isinstance(v, dict) and v.get("lease_hash")}
+        _tk_grace(TK["leases"].values())                                   # 助手刚启动：停机期间会话发不了心跳，先等它下一次
         TK["loaded"] = True
+
+
+TK_GAP = 180                  # 两次接管检查隔了 3 分钟以上 = 助手停过（电脑睡眠 / 卡住）
+TK_GRACE = 180                # 停机 / 睡眠恢复后给现有租约的宽限：等会话的下一次心跳
+
+
+def _tk_grace(rows):
+    floor = time.time() - TAKEOVER_TTL + TK_GRACE
+    for r in rows:
+        r["beat"] = max(float(r.get("beat") or 0), floor)
+
+
+def _tk_wake():
+    """电脑睡眠刚醒（距上次接管检查很久）：睡之前还活着的租约给一次宽限，不然会话还没来得及心跳就被判超时。"""
+    seen = TK.get("seen") or 0
+    if seen and time.time() - seen > TK_GAP and TK.get("graced") != seen:
+        TK["graced"] = seen
+        _tk_grace([r for r in TK["leases"].values() if seen - float(r.get("beat") or 0) <= TAKEOVER_TTL])
 
 
 def _tk_save():
@@ -5305,6 +5451,7 @@ def takeover_alive(pid):
     if not pid or pid == PROJ.PERSONAL:
         return None
     _tk_load()
+    _tk_wake()
     r = TK["leases"].get(pid)
     return r if r and time.time() - float(r.get("beat") or 0) <= TAKEOVER_TTL else None
 
@@ -5347,8 +5494,9 @@ def takeover_claim(pid, cwd="", client="", host="", replace=False, leases=(), ho
             TK["lost"][old["lease_hash"]] = "已被另一个会话替换" if cur else "接管已失效（超过 10 分钟没有心跳）"
             for r in _ev_list(pid):                                        # 旧会话领走没交的：放回待领，新会话接着做（审查中3）
                 if r.get("state") == "taken":
-                    r["state"], r["told"] = "queued", False
-                    r.pop("taken_at", None)
+                    r["state"], r["told"], r["requeued"] = "queued", False, now   # 重新计时：不然新会话还没领就被判「15 分钟没接手」
+                    for k in ("taken_at",) + TK_MARKS:
+                        r.pop(k, None)
             _ev_save(pid)
         new = os.urandom(16).hex()
         TK["leases"][pid] = {"lease_hash": _lease_hash(new), "tid": os.urandom(4).hex(), "client": client, "cwd": str(cwd or "")[:500],
@@ -5362,6 +5510,7 @@ def takeover_claim(pid, cwd="", client="", host="", replace=False, leases=(), ho
 def _tk_holder(pid, lease):
     """核对租约（对不上 / 已失效 → TakeoverLost）；任何带租约的调用都顺带算一次心跳。"""
     _tk_load()
+    _tk_wake()
     r, h = TK["leases"].get(pid), _lease_hash(lease)
     if not lease or not r or not hmac.compare_digest(str(r.get("lease_hash") or ""), h):
         raise TakeoverLost(TK["lost"].get(h) or "这个会话没有接管这个项目（或接管已结束）")
@@ -5430,12 +5579,22 @@ def _ev_mode(e):
 
 
 def takeover_enqueue(pid, batch):
-    """项目被接管时 handle() 调：消息写进该项目队列（去重、没领走的合并、领走后的补充单独一条），返回处理结果一句话。"""
-    e = batch[-1]
-    with TK_LOCK:
-        rows = _ev_list(pid)
+    """项目被接管时 handle() 调：消息写进该项目队列（去重、没领走的合并、领走后的补充单独一条），返回处理结果一句话。
+    下载图片期间接管结束了返回 None：handle() 照常由助手处理。"""
+    def fresh(rows):
         seen = {m for r in rows if r.get("state") != "returned" for m in (r.get("mids") or [])}
-        batch = [x for x in batch if x.get("message_id") not in seen]
+        return [x for x in batch if x.get("message_id") not in seen]
+    with TK_LOCK:
+        batch = fresh(_ev_list(pid))
+    if not batch:
+        return "已在接管会话的队列里，不重复交"
+    images, failures = image_inputs(batch)                                 # 下载图片不占着队列锁（可能很久）
+    recent = recent_context(batch)
+    with TK_LOCK:
+        if not takeover_alive(pid):                                        # 这期间接管结束了：不入队（没有租约的队列没人管）
+            return None
+        rows = _ev_list(pid)
+        batch = fresh(rows)
         if not batch:
             return "已在接管会话的队列里，不重复交"
         e, now, key = batch[-1], time.time(), list(batch_key(batch[-1]))
@@ -5445,6 +5604,8 @@ def takeover_enqueue(pid, batch):
         if prev and prev.get("state") == "queued":
             prev["batch"] = (prev.get("batch") or []) + batch
             prev["mids"] = (prev.get("mids") or []) + mids
+            prev["images"] = (prev.get("images") or []) + images           # 后发的图片也要带上
+            prev["image_errors"] = (prev.get("image_errors") or []) + failures
             prev["last"] = now
             _ev_save(pid)
             TK_COND.notify_all()
@@ -5453,9 +5614,6 @@ def takeover_enqueue(pid, batch):
         of = None
         if prev and (prev.get("state") in ("taken", "submitting") or (prev.get("state") == "done" and prev.get("no") and draft_by_no(prev["no"])[0])):
             of = prev["id"]
-    images, failures = image_inputs(batch)                                 # 下载图片不占着队列锁
-    recent = recent_context(batch)
-    with TK_LOCK:
         _ev_new(pid, "supplement" if of else "message", id="ev-" + hashlib.sha1(str(e.get("message_id") or os.urandom(4)).encode("utf-8")).hexdigest()[:12],
                 batch=batch, mids=mids, key=key, last=now, of=of, cid=e.get("conversation_id"), group=event_group(e), mode=_ev_mode(e),
                 recent=recent[:3000], images=images, image_errors=failures)
@@ -5479,12 +5637,21 @@ def _ev_full(r):
            "messages": [{"sender": x.get("sender") or "", "time": str(event_time(x) or ""), "text": str(x.get("content") or "")[:4000]} for x in batch],
            "quoted": str(q.get("content") or q.get("text") or "")[:2000], "recent": r.get("recent") or "", "images": r.get("images") or [],
            "image_errors": r.get("image_errors") or [], "of": r.get("of") or "", "text": r.get("text") or "", "wants_change": bool(r.get("wants_change")),
-           "item": r.get("item") or {}, "source": r.get("source") or "", "qid": r.get("qid") or ""}
+           "item": r.get("item") or {}, "source": r.get("source") or "", "qid": r.get("qid") or "", "redelivered": bool(r.get("redelivered"))}
     return out
 
 
+TK_MARKS = ("redelivered", "rehint", "acked")   # 重发过 / --follow 提示过 / 会话对这条交过东西（说明收到了）
+
+
+def _tk_unacked(r, now):
+    """领走后可能没送到会话：超过 TK_REDELIVER 没交回、会话没对它交过任何东西、还没重发过。"""
+    return (r.get("state") == "taken" and not r.get("redelivered") and not r.get("acked")
+            and now - float(r.get("taken_at") or now) > TK_REDELIVER)
+
+
 def takeover_take(leases, wait=0):
-    """领下一个事件（标成已领走）；没有就最多等 wait 秒（≤50）。返回 {event|None, lost}。"""
+    """领下一个事件（标成已领走）；没有新的就把领走后没交回的重发一次；都没有就最多等 wait 秒（≤50）。返回 {event|None, lost}。"""
     deadline = time.time() + min(max(float(wait or 0), 0), TK_WAIT_MAX)
     with TK_COND:
         while True:
@@ -5497,6 +5664,14 @@ def takeover_take(leases, wait=0):
                     r = rows[0]
                     r["state"] = "done" if r.get("type") in ("result", "withdrawn", "owner_answer") else "taken"
                     r["taken_at"] = time.time()
+                    for k in TK_MARKS:
+                        r.pop(k, None)
+                    _ev_save(pid)
+                    return {"event": _ev_full(r), "lost": lost}
+            for pid in ok:                                                 # 回包丢了的（等待被打断 / 会话工具重启）：再给一次，taken_at 不动
+                r = next((r for r in _ev_list(pid) if _tk_unacked(r, time.time())), None)
+                if r:
+                    r["redelivered"] = time.time()
                     _ev_save(pid)
                     return {"event": _ev_full(r), "lost": lost}
             left = deadline - time.time()
@@ -5520,8 +5695,13 @@ def takeover_summaries(pid, tid="", after=-1, wait=0):
             seq = max([int(x.get("seq") or 0) for x in rows] + [0])
             pending = sum(1 for x in rows if x.get("state") == "queued")
             new = [x for x in rows if int(x.get("seq") or 0) > int(after)] if int(after) >= 0 else []
-            if new or int(after) < 0 or time.time() >= deadline:
-                return {"events": [_ev_summary(x) for x in new], "seq": seq, "pending": pending}
+            again = [x for x in rows if not x.get("rehint") and _tk_unacked(x, time.time())]   # 领走没交回的：提示一次，会话可再领
+            if again:
+                for x in again:
+                    x["rehint"] = True
+                _ev_save(pid)
+            if new or again or int(after) < 0 or time.time() >= deadline:
+                return {"events": [_ev_summary(x) for x in new], "seq": seq, "pending": pending, "again": [_ev_summary(x) for x in again]}
             TK_COND.wait(min(deadline - time.time(), 5))
 
 
@@ -5548,7 +5728,7 @@ def takeover_withdraw(target_ids):
     target_ids = set(target_ids or ())
     with TK_LOCK:
         for pid in list(TK["leases"]):
-            for r in _ev_list(pid):
+            for r in list(_ev_list(pid)):                                  # 副本：循环里存盘会裁旧行、新增 withdrawn 事件
                 hit = target_ids & set(r.get("mids") or [])
                 if not hit or r.get("state") not in ("queued", "taken"):
                     continue
@@ -5632,6 +5812,8 @@ def takeover_tick(now=None):
     expired = []
     with TK_LOCK:
         _tk_load()
+        _tk_wake()
+        TK["seen"] = time.time()                                           # 按真实时间记：测试传的 now 不算
         for pid, r in list(TK["leases"].items()):
             if now - float(r.get("beat") or 0) > TAKEOVER_TTL:
                 expired.append(_tk_expire(pid, r, "接管已失效（超过 10 分钟没有心跳），这个项目的消息已交给助手", "接管会话离线，这条由助手起草"))
@@ -5641,7 +5823,7 @@ def takeover_tick(now=None):
         for pid, lease in TK["leases"].items():
             changed = False
             for r in _ev_list(pid):
-                age_q, age_t = now - float(r.get("created") or now), now - float(r.get("taken_at") or now)
+                age_q, age_t = now - float(r.get("requeued") or r.get("created") or now), now - float(r.get("taken_at") or now)
                 if r.get("type") in ("message", "supplement"):
                     if (r.get("state") == "queued" and age_q > TK_UNTAKEN) or (r.get("state") == "taken" and age_t > TK_UNSUBMITTED):
                         why = "15 分钟没接手" if r["state"] == "queued" else "领走 20 分钟没交回"
@@ -5750,6 +5932,7 @@ def takeover_submit(leases, event_id, kind, text="", basis="", suggest="draft", 
         pid, lease = r["pid"], TK["leases"][r["pid"]]
         label = _client_label(lease)
         state = r.get("state")
+        r["acked"] = True                                                  # 会话对这条交了东西 = 收到了，不用重发
         if kind == "skip":
             if state in ("queued", "taken"):
                 r["state"] = "done"
@@ -5832,7 +6015,7 @@ def _tk_draft(r, text, basis, suggest, label, pid):
     status_event("会话已起草", f"{no}：{report_text(result, 200)}", event=e)
     sent = bool(out.get("sent"))
     msg = (f"{no} 已按群设置直接发出" if sent else f"{no} 已落草稿，等本人确认" + (f"（没有直接发：{out['why']}）" if out.get("why") else "")) if no else report_text(result, 200)
-    return {"ok": True, "no": no, "sent": sent, "why": out.get("why", ""), "msg": msg}
+    return {"ok": bool(no), "no": no, "sent": sent, "why": out.get("why", ""), "msg": msg}   # 没落稿（本人已回 / 别人之间的对话）不算 ok
 
 
 def _tk_late_draft(r, text, basis, label):
@@ -5856,7 +6039,12 @@ def _tk_owner_draft(r, text, basis, label):
     c = None if x or not no else closed_rec(no)
     if not x and c and (c.get("event") or {}).get("conversation_id"):
         # 12-09 本人：已关的事接着交代「和 XX 报一声」，会话的话发回原来那个群——按群设置能直接发就发，要确认就出带「发送 / 不发」按钮的草稿卡，不让本人复制粘贴
-        return _tk_draft({"batch": [dict(c["event"])], "type": "message"}, text, basis, "auto", label, r.get("pid"))
+        if r.get("followed"):                                              # 这条已经交过稿并发出 / 关掉了：再交（如重发后做了两遍）不再发一遍
+            return {"ok": False, "no": no, "msg": f"这件事已经交过稿（{r['followed']}，已发出或已关闭），没有重复发"}
+        out = _tk_draft({"batch": [{**c["event"], "_tk_followup": True}], "type": "message"}, text, basis, "auto", label, r.get("pid"))
+        if out.get("no"):
+            r["followed"] = out["no"]
+        return out
     if not x:
         return {"ok": False, "msg": "这件事没有对应的群消息（或已处理），草稿无处可发；结论请用 kind=report 汇报"}
     e = x.get("event") or {}
@@ -6248,7 +6436,9 @@ def handle(batch):
             log("只 @ 了别人，不交会话", e.get("sender")); return "别人之间的对话，不回复、不生成草稿"
         if already_replied(e):
             log("本人已回复过，不交会话", e.get("sender")); return "本人已在原会话回复，不再生成草稿"
-        return takeover_enqueue(pid, batch)
+        out = takeover_enqueue(pid, batch)
+        if out is not None:                                                # None = 入队途中接管结束了：往下由助手照常处理
+            return out
     if CFG.get("group_to_duty") and duty_online():
         warn_stale_duty_flag()
         # 3.4.3 只留一个发送方：本机另有值守且在岗时，群 / 私聊消息交给值守处理，助手不判断、不出草稿；值守不在岗才照常出草稿兜底
@@ -6268,8 +6458,9 @@ def handle(batch):
         JOB_CONTEXT.candidates = []
         if got:
             set_batch_project(batch, got)
-            if takeover_ok and takeover_alive(got):
-                return takeover_enqueue(got, batch)
+            out = takeover_enqueue(got, batch) if takeover_ok and takeover_alive(got) else None
+            if out is not None:
+                return out
             d = decide(batch)                                              # 这次是按「个人」手册起草的：按判出项目的手册 / 记忆重出一次（审查低14）
             if is_withdrawn_id(e.get("message_id")):
                 return "消息已撤回，丢弃判断结果"
@@ -6289,9 +6480,10 @@ def apply_decision(batch, d):
     log("决定", e.get("sender"), d.get("action"), d.get("risk"), d.get("reason"), d.get("emoji") or "", d.get("sticker") or "")
     if only_others_mentioned(e):                                       # 未知 <@id> 不再误判为别人；正文/引用提到本人仍进入判断
         log("别人之间的对话，不回", e.get("sender")); return "别人之间的对话，不回复、不生成草稿"
-    if already_replied(e):                                             # 本人已经引用回复过这条：不再出草稿 / 提醒
+    again = bool(e.get("_tk_followup"))                                # 已关的事本人接着交代、会话交的稿：之前回过也要出（12-10 审查）
+    if already_replied(e) and not again:                               # 本人已经引用回复过这条：不再出草稿 / 提醒
         log("本人已回复过，不再出草稿", e.get("sender")); return "本人已在原会话回复，不再生成草稿"
-    if duty_replied(e):                                                # 值守已用本人身份回了这个人（3.4.2）
+    if duty_replied(e) and not again:                                  # 值守已用本人身份回了这个人（3.4.2）
         log("值守已回复，不再出草稿", e.get("sender")); return "值守已在原会话回复，不再生成草稿"
     sup = e.get("_supplement_of")
     if d.get("action") == "ignore":
@@ -6313,7 +6505,7 @@ def apply_decision(batch, d):
             return f"{no} 等待本人处理，图片读取失败；原消息保留、原群未回复"
         # 需要本人拍板的消息也先生成建议回复，交给本人审核；生成失败才留在「要你判断」。
         draft = "" if d.get("media_failed") or not can_reply(e.get("conversation_id"), e) else escalation_draft(batch, d)
-        if draft and (no not in _open_peek() or already_replied(e) or is_withdrawn_id(e.get("message_id"))):
+        if draft and (no not in _open_peek() or (already_replied(e) and not again) or is_withdrawn_id(e.get("message_id"))):
             # 12-02 终审：起草期间本人已在原群回复 / 已处理 / 对方撤回，事项已关：草稿丢掉，不出卡片
             log("起草期间事项已处理，丢弃草稿", no)
             return f"{no} 起草期间已处理，丢弃草稿"
@@ -6803,6 +6995,27 @@ def supervise_threads():
             start_thread(name, target)
 
 
+SUP_ERR = {}                   # 看护循环里出错的步骤 → (错误, 上次记日志的时间)：同一个错 15 分钟只记一次，不每 5 秒刷屏
+
+
+def _sup_step(name, fn):
+    """supervisor 的一步：出错只记日志 + 提醒一次，循环继续（12-10 审查：以前任何一步抛异常，整个看护线程永久停）。"""
+    try:
+        fn()
+    except Exception as ex:
+        msg, now = repr(ex), time.time()
+        old, at = SUP_ERR.get(name) or ("", 0)
+        if msg == old and now - at < 900:
+            return
+        SUP_ERR[name] = (msg, now)
+        try:
+            log("后台看护出错", name, msg)
+            runtime_alert("supervisor-" + name, f"⚠️ 后台看护出错：{name}", f"时间：{dt.datetime.now():%Y-%m-%d %H:%M:%S}\n错误：{report_text(ex)}\n"
+                          "这一步会每 5 秒重试，其余照常运行；一直不好请重启助手，详情见日志。")
+        except Exception:
+            pass
+
+
 def supervisor():
     """处理积压，并看住五路监听；单路线程异常退出时自动重开并记状态。"""
     while service_alive():
@@ -6812,9 +7025,9 @@ def supervisor():
             log("监听进程超时未退出，结束后续期", t)
             stop_listener_process(p)
         if SERVICE_RUNNING:
-            sync_listeners()
-            check_owner_commands()
-            import_notification_outbox()
+            _sup_step("监听同步", lambda: sync_listeners())                # lambda：运行时再取函数，一步出错不拖垮整个看护线程
+            _sup_step("提醒群指令", lambda: check_owner_commands())
+            _sup_step("通知导入", lambda: import_notification_outbox())
         try:
             flush_send_failures()
         except Exception as ex:
@@ -6845,7 +7058,7 @@ def supervisor():
         with LOCK:
             n = ACTIVE["n"]
         cap = max(int(CFG["max_workers"]), PROJ.parallel_limit(CFG))       # 4.0：保证选了几个并行项目就真能并行
-        supervise_threads()
+        _sup_step("线程看护", lambda: supervise_threads())
         if backlog > CFG["burst_threshold"] and n < cap:
             add = max(1, min(cap - n, backlog // max(1, CFG["burst_threshold"])))
             for _ in range(add):
@@ -6991,7 +7204,7 @@ def daily_summary(day=None):
     try:
         if re.search(rf"(?m)^## {re.escape(today)}$", open(out, encoding="utf-8").read()):
             return False
-    except OSError:
+    except (OSError, UnicodeDecodeError):                                  # 文件不是 UTF-8（被别的程序改过）也照常写，不让主循环退出
         pass
     p = os.path.join(HOME, "logs", today + ".log")
     lines = open(p, encoding="utf-8").read().splitlines() if os.path.exists(p) else []
@@ -7033,6 +7246,7 @@ def daily_tick(st, now=None, spawn=None):
         if st.get("day") or os.path.exists(os.path.join(HOME, "logs", prev + ".log")):
             daily_summary(prev)
         st["day"] = today
+        st["was"] = False                                                  # 跨了一天（睡眠 / 停机）：昨天「在时段内」不算今天的，别把今天的总结提前写成空的
     if st.get("was") and not active and not all_day and w[0] < w[1]:
         daily_summary(today)
     if active and st.get("report") != today and hm >= report_time() and (not all_day or hm < "22:00"):   # 全天监听深夜才启动的，当天不补发
@@ -7053,6 +7267,9 @@ LINK_STATE = {"sent": False}
 ROBOT_READY_THREAD = None
 
 
+START_DAY = dt.date.today().isoformat()   # 后台是哪天启动的
+
+
 def morning_report():
     """每天第一次启动（≥ 09:00）：把前一天的每日总结发到本人的提醒群（机器人发，有推送、有历史）。
     真正送到了才记 morning-日期.sent（12-02：向导第 3 步保存群后机器人还没配，汇报没发出去却记成已发，当天不再发）。"""
@@ -7063,6 +7280,9 @@ def morning_report():
     if REPORT_STATE.get("cleanup") != today:
         REPORT_STATE["cleanup"] = today
         threading.Thread(target=cleanup_old, daemon=True).start()        # 3.4：进程跨天常驻，保留期清理跟每日汇报每天跑一次，不再只在启动时
+        if today != START_DAY:                                           # 常驻跨天：助手新版本、钉钉 CLI 版本也每天查一次（启动当天启动时已查）
+            threading.Thread(target=self_update_check, daemon=True).start()
+            threading.Thread(target=dws_version_check, kwargs={"background": True}, daemon=True).start()
     p = os.path.join(MEMDIR, "每日总结.md")
     text = open(p, encoding="utf-8").read() if os.path.exists(p) else ""
     secs = [(m.group(1), m.start()) for m in re.finditer(r"^## (\d{4}-\d{2}-\d{2})", text, re.M)]
@@ -7332,18 +7552,24 @@ TRIM_LOGS = ("status.jsonl", "notifications.jsonl", "owner-commands.jsonl", "use
 
 def trim_jsonl(path, keep=20000):
     """只保留最后 keep 行；超过两倍才动，减少和追加写入撞上的机会。返回裁掉的行数。"""
-    try:
-        with open(path, encoding="utf-8") as f:
-            lines = f.readlines()
-    except OSError:
-        return 0
-    if len(lines) <= keep * 2:
-        return 0
     tmp = path + ".trim"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.writelines(lines[-keep:])
-    os.replace(tmp, path)
-    return len(lines) - keep
+    lock = NOTIFICATION_LOCK if os.path.basename(path) == "notifications.jsonl" else LOCK
+    try:
+        with lock:                                                     # 读到替换之间别的线程追加的行不能丢
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+            if len(lines) <= keep * 2:
+                return 0
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.writelines(lines[-keep:])
+            os.replace(tmp, path)
+        return len(lines) - keep
+    except OSError:                                                    # Windows 上别处正开着读：这次不裁，下次再说
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return 0
 
 
 def cleanup_old():
@@ -7965,9 +8191,10 @@ for i in range(0, len(msgs), 300):
 {json.dumps(msgs[i:i + 300], ensure_ascii=False)}""")
     try:
         part = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
-        for k in facts:
-            facts[k] += part.get(k) or []
-    except ValueError:
+        for k in facts:                               # 只收形状对的条目：AI 偶尔给字符串 / 数字 / 一句话，后面写表格会崩
+            want = str if k == "角色线索" else dict
+            facts[k] += [x for x in part.get(k) or [] if isinstance(x, want)] if isinstance(part.get(k), list) else []
+    except (ValueError, TypeError, AttributeError):
         print("第", i // 300 + 1, "块解析失败，跳过")
 
 
@@ -8521,6 +8748,7 @@ loginctl enable-linger $USER    # 可选：不登录桌面也运行（需要管�
 """
 import base64
 import copy
+import datetime as dt
 import errno
 import glob
 import hashlib
@@ -8748,7 +8976,7 @@ def _wrap_open_close():
     def open_close(no, why, reply_event=None):
         x = A["_open_load"]().get(no)
         r = orig(no, why, reply_event)
-        if x:
+        if x and r:                              # 12-10：并发关同一件事，只有真正关掉的那次记一笔
             try:
                 _closed_log(no, why, _message_context(no, x)["item"], reply_event)
             except OSError:
@@ -10364,6 +10592,31 @@ def _wizard_robot(address, key):
 AT_ID_RE = re.compile(r"<@([^\s<>]+)>")
 
 
+def _quote_of(m):
+    """这条消息是引用回复时，被引用的那条（12-10 本人：回复的是哪条就标哪条，不按谁 @ 我去猜）。"""
+    q = m.get("quotedMessage") or {}
+    if not isinstance(q, dict):                                            # 12-10：偶尔给字符串 / 数字，当没引用
+        return None
+    mid = q.get("openMessageId") or q.get("messageId")
+    return {"mid": mid, "who": q.get("sender") or "", "time": q.get("createTime", ""), "text": _msg_text(q)} if mid else None
+
+
+def _msg_text(m):
+    """钉钉拉回来的一条消息的正文。命令行（DWS）发的消息，正文里的 <@id> 是另一套加密 ID，群成员名单里查不到，
+    操作台只能显示「@某人」；消息另带 atOpenDingTalkIds（按正文顺序的真实 ID），正文里的 ID 不在这份列表里时按顺序换过来（12-10 本人截图）。"""
+    text = str(m.get("content") or m.get("text") or "")
+    ids = [str(x) for x in (m.get("atOpenDingTalkIds") or []) if x]
+    found = AT_ID_RE.findall(text)
+    if not ids or not found or set(found) <= set(ids):
+        return text
+    unknown = list(dict.fromkeys(i for i in found if i not in ids))        # 12-10：只拿正文里没出现过的真实 ID 去换，数量对不上就不换（曾换成别人）
+    rest = list(dict.fromkeys(i for i in ids if i not in found))
+    if len(unknown) != len(rest):
+        return text
+    swap = dict(zip(unknown, rest))
+    return AT_ID_RE.sub(lambda mm: "<@" + swap.get(mm.group(1), mm.group(1)) + ">", text)
+
+
 def _at_names(pairs, groups):
     """<@id> → 名字表（操作台把提及显示成 @姓名，12-07）。pairs=[(cid, 文字)]：出现认不出的 id 时，后台拉一次那个群的成员名单补上，不等它。"""
     get = A.get("at_name_map")
@@ -10497,27 +10750,81 @@ def say(text):
     return "已发到提醒群" if re.search(r'"(success|ok)":\s*true', getattr(r, "stdout", "") or "") else "发送失败：" + (getattr(r, "stderr", "") or getattr(r, "stdout", ""))[:120]
 
 
-def thread(no, x=None):
-    """会话面板：这件事所在会话最近 20 条消息（群用 dws 拉；私聊只显示原消息）。"""
+def _ev_time(ev):
+    """消息时间：create_time，没有就用毫秒时间戳换算；都没有返回空。断线补读来的事件只有 createTime（文字或时间戳，12-10）。"""
+    if ev.get("create_time") or ev.get("time"):
+        return str(ev.get("create_time") or ev.get("time"))
+    ct = ev.get("createTime")
+    if ct and not isinstance(ct, (int, float)) and not str(ct).strip().isdigit():
+        return str(ct)
+    try:
+        n = int(ct or ev.get("timestamp") or ev.get("event_time"))
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(n / 1000 if n > 1e11 else n))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+def _thread_start(created, minutes=10):
+    """原消息时间往前 minutes 分钟，作为会话面板读消息的起点；时间认不出返回空（照旧读最新）。"""
+    try:
+        t = dt.datetime.strptime(str(created or "")[:19], "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return ""
+    return (t - dt.timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _list_msgs(cid, t="", direction=""):
+    """钉钉里这个会话的 20 条消息（群和私聊同一个命令）；读不了返回 None。"""
+    args = [A["DWS"], "chat", "message", "list", "--group", cid, "--limit", "20", "--format", "json"] + (["--time", t, "--direction", direction] if t else [])
+    r = A["run"](args, timeout=60)
+    try:
+        return json.loads(r.stdout).get("messages") or [], r
+    except (ValueError, AttributeError, TypeError):
+        return None, r
+
+
+def thread(no, x=None, until="", mid="", info=None):
+    """会话面板：这件事前后的消息（群和私聊都从钉钉拉）。从原消息前 10 分钟往后读；回复隔得久（读不到）时再按处理时刻往前读一段合起来。
+    12-10 本人：前后文对不上、私聊把我的回复当成对方原消息。mid=发出的回复的消息 ID；info 是字典时，钉钉读不了会记 info["failed"]。"""
     x = x or A["_open_load"]().get(no) or {}
     x = _message_context(no, x)["item"]
     cid = x.get("cid")
-    if not cid or cid not in _groups():
-        ev = x.get("event") or {}
-        return [{"who": ev.get("sender"), "time": "", "text": str(ev.get("content") or "")}]
-    r = A["run"]([A["DWS"], "chat", "message", "list", "--group", cid, "--limit", "20", "--format", "json"], timeout=60)
-    try:
-        msgs = json.loads(r.stdout).get("messages") or []
-    except (ValueError, AttributeError):
-        return [{"who": "（读取失败）", "time": "", "text": str(getattr(r, "stderr", "") or getattr(r, "stdout", ""))[:200]}]
-    rows = [{"who": m.get("sender"), "time": m.get("createTime", ""), "text": str(m.get("content") or m.get("text") or ""),
-             "mid": m.get("openMessageId") or m.get("messageId")} for m in msgs]
-    rows = sorted(rows, key=lambda m: m["time"])
     source = x.get("event") or {}
+    only = ([{"who": source.get("sender"), "time": _ev_time(source) or str(x.get("at") or ""), "text": str(source.get("content") or ""), "anchor": True}]
+            if source.get("content") else [])
+    if not cid or not str(cid).startswith("cid"):
+        return only
+    st = _ev_time(source)
+    start = _thread_start(st)
+    windows = [(start, "newer")] if start else []
+    if until and (not start or until[:16] > (_thread_start(st, -30) or "")[:16]):
+        windows.append((until, "older"))
+    msgs, seen, r, ok = [], set(), None, False
+    for t, way in windows or [("", "")]:
+        got, r = _list_msgs(cid, t, way)
+        if got is None:
+            continue
+        ok = True
+        for m in got:
+            k = m.get("openMessageId") or m.get("messageId") or (m.get("createTime"), m.get("content"))
+            if k not in seen:
+                seen.add(k); msgs.append(m)
+        if (until and way == "newer" and len(windows) == 1 and len(got) >= 20 and mid not in seen
+                and max(str(m.get("createTime") or "") for m in got)[:19] < until[:19]):
+            windows.append((until, "older"))                               # 12-10：第一段读满了还没到处理时刻，回复在后面，补读那一段
+    if not ok:
+        if info is not None:
+            info["failed"] = True                                          # 读取失败：详情里不能当成「回复已撤回」
+        if cid not in _groups():
+            return only
+        return [{"who": "（读取失败）", "time": "", "text": str(getattr(r, "stderr", "") or getattr(r, "stdout", ""))[:200]}]
+    rows = [{"who": m.get("sender"), "time": m.get("createTime", ""), "text": _msg_text(m),
+             "mid": m.get("openMessageId") or m.get("messageId"), "quote": _quote_of(m)} for m in msgs]
+    rows = sorted(rows, key=lambda m: m["time"])
     source_id = source.get("message_id") or source.get("messageId")
-    if source_id and not any(m.get("mid") == source_id for m in rows):
-        rows.insert(0, {"who": source.get("sender"), "time": source.get("create_time", ""),
-                        "text": str(source.get("content") or ""), "mid": source_id, "anchor": True})
+    if source_id and not any(m.get("mid") == source_id for m in rows):       # 原消息不在读到的这段里：按时间插进去（12-10：曾一律插在最前面，顺序乱）
+        row = {"who": source.get("sender"), "time": _ev_time(source), "text": str(source.get("content") or ""), "mid": source_id, "anchor": True}
+        rows.insert(next((i for i, m in enumerate(rows) if row["time"] and m.get("time") and m["time"] > row["time"]), len(rows) if row["time"] else 0), row)
     elif source_id:
         for m in rows:
             if m.get("mid") == source_id:
@@ -10548,7 +10855,7 @@ def history(cid):
         msgs = json.loads(r.stdout).get("messages") or []
     except (ValueError, AttributeError):
         return [{"who": "（读取失败）", "time": "", "text": str(getattr(r, "stderr", "") or "")[:200]}]
-    return sorted(({"who": m.get("sender"), "time": m.get("createTime", ""), "text": str(m.get("content") or m.get("text") or "")} for m in msgs), key=lambda m: m["time"])
+    return sorted(({"who": m.get("sender"), "time": m.get("createTime", ""), "text": _msg_text(m)} for m in msgs), key=lambda m: m["time"])
 
 
 def _plain(s):
@@ -10556,26 +10863,80 @@ def _plain(s):
     return re.sub(r"\s+", "", re.sub(r"<@[^>\s]*>?|@\S+", "", str(s or "")))
 
 
+def _core(s):
+    """比对用：去掉 @、空白、「建议回复：」「（补发 hh:mm）」这类前缀。"""
+    t = _plain(s)
+    return re.sub(r"^(?:建议回复[:：]|（补发[^）]*）|\(补发[^)]*\))+", "", t)
+
+
 def _mark_reply_and_source(th, reply):
-    """已处理详情：会话里那条发出的回复标绿（不再在末尾另贴一份）；没记原消息 ID 的（值守自动回复的留痕）
-    取回复前最近一条别人的消息当「被提及的原消息」标黄并定位（12-08 本人：点开详情要跳到对应消息、两种颜色）。"""
+    """已处理详情：会话里那条发出的回复标绿（不再在末尾另贴一份）；没记原消息 ID 的（值守自动回复的留痕），
+    回复引用了哪条就把那条标黄并定位，没引用（主动发的）不标（12-08 本人：两种颜色、能跳转；12-10 本人：按引用关系，不按 @ 猜）。"""
     me = reply.get("sender") or A["CFG"].get("my_name")
-    key = _plain(reply.get("content"))[:40]
-    idx = next((i for i in range(len(th) - 1, -1, -1) if not th[i].get("anchor") and key
-                and (th[i].get("mid") and th[i].get("mid") == reply.get("message_id") or _plain(th[i].get("text")).startswith(key))), None)
+    key = _core(reply.get("content"))[:24]
+    def same(m):                                                           # 记录里存的和实际发出的可能差个前缀（「建议回复：」「（补发 14:55）」、标题）：去掉后互相包含就算同一条（12-10 历史核对）
+        if m.get("mid") and m.get("mid") == reply.get("message_id"):
+            return True
+        t = _core(m.get("text"))
+        return bool(key) and m.get("who") == me and (key in t or (len(t) >= 12 and t[:24] in _core(reply.get("content"))))
+    def secs(t):
+        try:
+            return abs((dt.datetime.strptime(str(t)[:19], "%Y-%m-%d %H:%M:%S") - dt.datetime.strptime(str(reply.get("create_time"))[:19], "%Y-%m-%d %H:%M:%S")).total_seconds())
+        except ValueError:
+            return 1e9
+    # 12-10：有消息 ID 先按 ID 找；按文字找时完全相等的优先，还有多条取离记录时间最近的（短回复「收到」曾标到后面另一条）
+    idx = next((i for i, m in enumerate(th) if not m.get("anchor") and m.get("mid") and m.get("mid") == reply.get("message_id")), None)
     if idx is None:
-        th.append({"who": me, "time": reply.get("create_time", ""), "text": str(reply.get("content") or ""),
-                   "mid": reply.get("message_id"), "reply": True})
-        idx = len(th) - 1
+        cand = [i for i in range(len(th) - 1, -1, -1) if not th[i].get("anchor") and same(th[i])]
+        cand = [i for i in cand if _core(th[i].get("text")) == _core(reply.get("content"))] or cand
+        idx = min(cand, key=lambda i: secs(th[i].get("time"))) if cand else None
+    if idx is None and reply.get("create_time"):                         # 发出时改过字：记录时间前后 90 秒内我只发过一条，就是它
+        near = [i for i, m in enumerate(th) if m.get("who") == me and not m.get("anchor") and secs(m.get("time")) <= 90]
+        idx = near[0] if len(near) == 1 else None
+    if idx is None:                                                        # 会话里没读到：按时间插进去（12-10：曾贴在最后、不带时间）
+        row = {"who": me, "time": reply.get("create_time", ""), "text": str(reply.get("content") or ""),
+               "mid": reply.get("message_id"), "reply": True, "unread" if reply.get("unread") else "missing": True}   # 钉钉会话里没找到（撤回 / 发出时改过）：页面上写明；会话读取失败的另标 unread，不说撤回
+        idx = next((i for i, m in enumerate(th) if row["time"] and m.get("time") and m["time"] > row["time"]), len(th))
+        th.insert(idx, row)
     else:
         th[idx]["reply"] = True
-    if not any(m.get("anchor") for m in th):
-        before = [i for i in range(idx) if th[i].get("who") and th[i].get("who") != me and not th[i].get("reply")]
-        pick = next((i for i in reversed(before) if "<@" in str(th[i].get("text")) or (me and "@" + me in str(th[i].get("text")))), None)
-        if pick is None and before:
-            pick = before[-1]
-        if pick is not None:
-            th[pick]["anchor"] = True
+    if not any(m.get("anchor") for m in th) and not th[idx].get("missing"):   # 会话里没找到这条回复：没有依据，不猜原消息
+        # 12-10 本人：被提及的原消息 = 我这条回复引用的那条；没引用（我主动发的）就不标黄，打开时定位到发出的这条
+        q = th[idx].get("quote")
+        if not q:                                                          # 没用引用回复、而是「@某人 收到…」：回的是这个人在我之前最近的一条；【标题】开头的是主动发起的新话题，不标
+            text = str(th[idx].get("text") or reply.get("content") or "")
+            get = A.get("at_name_map")
+            names = get() if get else {}
+            whos = [names.get(i) for i in AT_ID_RE.findall(text) if names.get(i)] + re.findall(r"(?<![\w<])@([^\s@<>，,：:]{2,12})", re.sub(AT_ID_RE, "", text))
+            pick = None
+            if reply.get("dm"):                                            # 私聊：对方的话都是对我说的，回的是我之前对方最近的一条
+                pick = next((m for m in reversed(th[:idx]) if m.get("who") and m.get("who") != me and not m.get("reply")), None)
+            elif not _core(re.sub(AT_ID_RE, "", text)).startswith("【"):
+                if whos:
+                    before = [m for m in reversed(th[:idx]) if not m.get("reply") and m.get("who")]
+                    pick = next((m for m in before if m["who"] in whos), None)   # 12-10：全名相等优先（「@李明」曾落到李明亮）
+                    if not pick:                                           # 「@项目助手」= 项目助手；简称对得上不止一个人就不标
+                        pre = [m for m in before if any(m["who"].lower().startswith(w.lower()) for w in whos)]
+                        pick = pre[0] if len({m["who"] for m in pre}) == 1 else None
+                else:                                                      # 也没 @ 人（如「谢谢家佳，原因清楚了」）：回的是之前 30 分钟内最近一条 @ 我的（12-10 本人截图）
+                    mine = {i for i, n in names.items() if me and n == me}
+                    rt = str(th[idx].get("time") or "")
+                    def near(t):
+                        try:
+                            return not rt or not t or (dt.datetime.strptime(rt[:19], "%Y-%m-%d %H:%M:%S") - dt.datetime.strptime(str(t)[:19], "%Y-%m-%d %H:%M:%S")).total_seconds() <= 1800
+                        except ValueError:
+                            return True
+                    pick = next((m for m in reversed(th[:idx]) if m.get("who") != me and not m.get("reply") and near(m.get("time"))
+                                 and (me and "@" + me in str(m.get("text")) or any("<@" + i + ">" in str(m.get("text")) for i in mine))), None)
+            if pick:
+                pick["anchor"] = True
+        if q:
+            hit = next((m for m in th if m.get("mid") == q["mid"]), None)
+            if hit:
+                hit["anchor"] = True
+            else:                                                          # 被引用的那条不在读到的这段里：按时间插进去
+                row = {"who": q["who"], "time": q["time"], "text": q["text"], "mid": q["mid"], "anchor": True}
+                th.insert(next((i for i, m in enumerate(th) if row["time"] and m.get("time") and m["time"] > row["time"]), idx), row)
 
 
 def done_detail(no):
@@ -10604,9 +10965,17 @@ def done_detail(no):
             if r.get("编号") == no:
                 audit = r
     reply = rec.get("reply") or {}
-    th = thread(no, {"cid": rec.get("cid"), "event": rec.get("event") or {"sender": rec.get("who"), "content": rec.get("what")}})
-    if reply.get("content"):
-        _mark_reply_and_source(th, reply)
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(rec["ts"]))) if rec.get("ts") else ""
+    until = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(rec["ts"]) + 60)) if rec.get("ts") else ""
+    ev0 = rec.get("event") or ({} if rec.get("kind") == "auto" else {"sender": rec.get("who"), "content": rec.get("what")})   # 自动回复的留痕：what 是我发的话，不能当成对方原消息
+    info = {}
+    th = thread(no, {"cid": rec.get("cid"), "event": ev0}, until=until, mid=reply.get("message_id") or "", info=info)
+    if reply.get("content") or context.get("sent"):                      # 自动回复的留痕没有 reply.content，用实际发出的原文标绿
+        r0 = dict(reply) if reply.get("content") else {"content": context["sent"]}
+        r0.setdefault("create_time", when) if not r0.get("create_time") else None
+        r0["dm"] = bool(rec.get("cid")) and rec.get("cid") not in _groups()
+        r0["unread"] = bool(info.get("failed"))
+        _mark_reply_and_source(th, r0)
     commitment = context["commitment"]
     cpath = A.get("COMMITMENTS_PATH") or _p("logs", "commitments.json")
     if os.path.exists(cpath):
@@ -10620,7 +10989,7 @@ def done_detail(no):
             "sent": context["sent"], "sent_at": context["sent_at"], "confirm": ("改过草稿后确认发送" if "改成" in audit.get("确认方式", "") else "命令行确认发送" if "命令行" in audit.get("确认方式", "")
                         else "直接确认发送" if audit else "") + (f"（{audit.get('确认人')}）" if audit.get("确认人") else ""),
             "task_key": rec.get("task_key", ""), "related_events": rec.get("related_events", []), "commitment": commitment,
-            "thread": th}
+            "thread": th, "thread_failed": bool(info.get("failed"))}        # 读取失败的结果页面不缓存，下次点开重读
 
 
 def act(no, action, text="", via="console"):
@@ -12263,10 +12632,10 @@ function setStatus(no,kind,html){U(no).st=html?[kind,html]:null;render()}
 
 // ---------- 通知、已处理 ----------
 function noteCard(n,i){const id='n'+i+(n.notification_id||n.time||''),open=expanded.has(id),body=n.display_text||n.text||'';return `<article class="card note-card"><div class="c-head"><span class="who">${esc(String(n.title||'').replace(/^[^\w一-龥#]+/,''))}</span>${n.delivered===false?'<span class="tag t-red">钉钉没送达</span>':''}<span class="right"><span title="${esc(n.time)}">${rel(n.time)}</span></span></div><div class="c-msg readable${open?'':' clamp'}" style="font-size:14px">${readable(body)}</div>${isLong(body)?`<button class="link" onclick="toggleExp('${esc(id)}')">${open?'收起':'展开全文'}</button>`:''}</article>`}
-function doneCardH(d){const open=expanded.has('d'+d.no),det=doneCache.get(d.no);return `<article class="card k-done${convNo===d.no?' sel':''}${S&&S.multi_project?' pbar '+pcc(d.project_color):''}" tabindex="0" data-no="${esc(d.no)}" onclick="cardClick(event,'${d.no}')" onkeydown="if(event.key==='Enter'&&event.target===this)openConv('${d.no}')"><div class="c-head">${av(d.who)}<span class="who">${esc(d.who)}</span><span class="tag ${d.result==='已发送'?'t-ok':'t-gray'}">${esc(d.result)}</span>${d.commitment_status?`<span class="tag t-wait">${esc(execLabel(d.commitment_status))}</span>`:''}<span title="${esc(d.done)}">${rel(d.done)} 处理</span><span class="right"><span class="no">${esc(d.no)}</span></span></div>
+function doneCardH(d){const open=expanded.has('d'+d.no),det=doneCache.get(d.no);return `<article class="card k-done${convNo===d.no?' sel':''}${S&&S.multi_project?' pbar '+pcc(d.project_color):''}" tabindex="0" data-no="${esc(d.no)}" onclick="cardClick(event,'${d.no}')" onkeydown="if(event.key==='Enter'&&event.target===this)openConv('${d.no}')"><div class="c-head">${av(convTitle(d))}<span class="who">${esc(convTitle(d))}</span>${convWho(d)?`<span>${esc(convWho(d))}</span>`:''}<span class="tag ${d.result==='已发送'?'t-ok':'t-gray'}">${esc(d.result)}</span>${d.commitment_status?`<span class="tag t-wait">${esc(execLabel(d.commitment_status))}</span>`:''}<span title="${esc(d.done)}">${rel(d.done)} 处理</span><span class="right"><span class="no">${esc(d.no)}</span></span></div>
 <div class="c-msg clamp" style="-webkit-line-clamp:2">${esc(atText(d.what))}</div>${d.sent?`<div class="sent"><div class="l">已发出</div>${esc(atText(d.sent))}</div>`:`<div class="c-meta"><div><b>处理说明：</b>${esc(d.why)}</div></div>`}
 ${open?`<div class="c-meta">${det?`${det.group?`<div><b>群：</b>${esc(det.group)} · 收到 ${esc(det.at||'')}</div>`:''}<div><b>原消息：</b>${esc(atText(det.text))}</div>${det.reason?`<div><b>AI 判断：</b>${esc(det.reason)}</div>`:''}${det.confirm?`<div><b>确认方式：</b>${esc(det.confirm)}${det.sent_at?' · '+esc(det.sent_at):''}</div>`:''}${(det.qa||[]).map(q=>`<div class="qa"><b>问 AI：</b>${esc(q['问'])}<div class="readable">${readable(q['答'])}</div></div>`).join('')}`:'<div>正在读取…</div>'}</div>`:''}</article>`}
-async function toggleDone(no){const k='d'+no;if(expanded.has(k)){expanded.delete(k);return render()}expanded.add(k);render();if(!doneCache.has(no)){try{const d=await api('/api/done?no='+encodeURIComponent(no));if(d.no)doneCache.set(no,d)}catch(e){toast('读取失败：'+errText(e))}render()}}
+async function toggleDone(no){const k='d'+no;if(expanded.has(k)){expanded.delete(k);return render()}expanded.add(k);render();if(!doneCache.has(no)){try{const d=await api('/api/done?no='+encodeURIComponent(no));if(d.no&&!d.thread_failed)doneCache.set(no,d)}catch(e){toast('读取失败：'+errText(e))}render()}}
 
 // ---------- 总渲染 ----------
 function render(){if(!S)return;renderProjTabs();setupUI();const s=S,J=pend('judge'),D=pend('send'),over=[...J,...D].filter(c=>c.overdue).length,o=s.owner||{},oq=(o.queued||0)+(o.running||0),N=s.notifications||[];
@@ -12431,12 +12800,15 @@ finally{pendingActions.delete(no);render();tick()}}
 let convNo=null,convKind='',convReq=0;
 function cardClick(e,no){if(e.target.closest('button,a,input,textarea,select,label,summary,.c-ask'))return;openConv(no)}
 function markSel(){document.querySelectorAll('main .card').forEach(e=>e.classList.toggle('sel',e.dataset.no===convNo))}
-function bubbles(rows,source){return rows.map(m=>{const a=m.anchor||(!m.reply&&m.text&&source&&String(source).startsWith(String(m.text||'').slice(0,30)));return `<div class="bub${m.reply?' reply':a?' anchor':''}"${a?' data-anchor="1"':''}>${av(m.who)}<div class="b">${m.reply?'<div class="lab">已发送回复</div>':a?'<div class="lab">被提及的原消息</div>':''}<div class="w"><b>${esc(m.who)}</b><span>${esc((m.time||'').slice(5,16))}</span></div><div class="tx readable">${readable(m.text)}</div></div></div>`}).join('')}
-function scrollAnchor(){requestAnimationFrame(()=>{const b=$('cbody'),a=b.querySelector('[data-anchor]');if(a){a.scrollIntoView({block:'center'});a.classList.add('pulse')}else b.scrollTop=1e9})}
+function bubbles(rows,source){const guess=!rows.some(r=>r.anchor||r.reply);return rows.map(m=>{const a=m.anchor||(guess&&m.text&&source&&String(source).startsWith(String(m.text||'').slice(0,30)));return `<div class="bub${m.reply?' reply':a?' anchor':''}"${a?' data-anchor="1"':''}>${av(m.who)}<div class="b">${m.reply?(m.missing?'<div class="lab">已发送回复（会话里没找到这条，可能已撤回或发出时改过）</div>':m.unread?'<div class="lab">已发送回复（这次没读到会话消息，稍后再打开看）</div>':'<div class="lab">已发送回复</div>'):a?'<div class="lab">被提及的原消息</div>':''}<div class="w"><b>${esc(m.who)}</b><span>${esc((m.time||'').slice(5,16))}</span></div><div class="tx readable">${readable(m.text)}</div></div></div>`}).join('')}
+function isGroup(x){return !!(x&&x.group&&!String(x.group).startsWith('私聊'))}   // 12-10 本人：群消息标题写人名，像私聊
+function convTitle(x){return isGroup(x)?x.group:(x&&x.who)||''}
+function convWho(x){return isGroup(x)&&x.kind!=='auto'&&x.who?x.who:''}   // 群里的事：发消息的人写在群名后面（值守自动回复的留痕没有发消息的人）
+function scrollAnchor(){requestAnimationFrame(()=>{const b=$('cbody'),a=b.querySelector('[data-anchor]')||b.querySelector('.bub.reply');if(a){a.scrollIntoView({block:'center'});a.classList.add('pulse')}else b.scrollTop=1e9})}
 function showConv(){for(const x of ['panel','chatPanel'])$(x).classList.remove('on');$('mask').classList.remove('on');$('conv').classList.add('on');markSel()}
 function closeConv(silent){if(!$('conv').classList.contains('on')&&!convNo)return;$('conv').classList.remove('on');convNo=null;convKind='';convReq++;markSel()}
 async function openConv(no){if(!S)return;const c=findItem(no);if(!c)return openDoneConv(no);convNo=no;convKind=c._k;const r=++convReq;showConv();
-$('cav').innerHTML=av(c.who);$('ctitle').textContent=c.who;$('csub').textContent=`${c.group||'私聊'} · ${no} · ${c.at}`;
+$('cav').innerHTML=av(convTitle(c));$('ctitle').textContent=convTitle(c);$('csub').textContent=`${convWho(c)?convWho(c)+' · ':isGroup(c)?'':(c.group||'私聊')+' · '}${no} · ${c.at}`;
 $('cbody').innerHTML='<div class="skeleton short"></div><div class="skeleton"></div><div class="skeleton"></div>';$('cfoot').innerHTML='';$('cfoot')._h=null;convFoot();
 try{const t=await api('/api/thread?no='+encodeURIComponent(no));if(r!==convReq)return;$('cbody').innerHTML=bubbles(t,c.text)+(c.reason?`<div class="cnote"><b>AI 判断：</b>${esc(c.reason)}</div>`:'');scrollAnchor()}
 catch(e){if(r===convReq)$('cbody').innerHTML='<div class="empty">读取会话失败：'+esc(errText(e))+'<br>卡片上的按钮照常可用</div>'}}
@@ -12452,9 +12824,9 @@ const u=U(no),st=$('convSt');st.className='c-status'+(u.st?' '+u.st[0]:'');setHT
 function toggleConvAsk(){const a=$('convAsk');a.hidden=!a.hidden;convFoot();if(!a.hidden)$('convAskQ').focus()}
 function askConv(){const no=convNo,q=$('convAskQ'),t=q?q.value.trim():'';if(!t)return setStatus(no,'err','先写下要问 AI 的问题');go(no,'ask',t).then(()=>{if(q)q.value='';if($('convAsk'))$('convAsk').hidden=true;convFoot()})}
 async function openDoneConv(no){const d0=S.done.find(x=>x.no===no);if(!d0)return;convNo=no;convKind='done';const r=++convReq;showConv();
-$('cav').innerHTML=av(d0.who);$('ctitle').textContent=d0.who;$('csub').textContent=`${no} · ${d0.done} 处理`;$('cbody').innerHTML='<div class="skeleton short"></div><div class="skeleton"></div>';$('cfoot').innerHTML='';$('cfoot')._h=null;
-try{const d=doneCache.get(no)||await api('/api/done?no='+encodeURIComponent(no));if(r!==convReq)return;if(!d.no)throw Error('没找到这条记录');doneCache.set(no,d);
-$('csub').textContent=`${d.group||''} · ${no} · 收到 ${d.at||''} · 处理 ${d.done||''}`;$('cbody').innerHTML=bubbles(d.thread||[],d.text)+(d.reason?`<div class="cnote"><b>AI 判断：</b>${esc(d.reason)}</div>`:'')+(d.qa||[]).map(q=>`<div class="cnote"><b>问 AI：</b>${esc(q['问'])}<div class="readable">${readable(q['答'])}</div></div>`).join('');
+$('cav').innerHTML=av(convTitle(d0));$('ctitle').textContent=convTitle(d0);$('csub').textContent=`${no} · ${d0.done} 处理`;$('cbody').innerHTML='<div class="skeleton short"></div><div class="skeleton"></div>';$('cfoot').innerHTML='';$('cfoot')._h=null;
+try{const d=doneCache.get(no)||await api('/api/done?no='+encodeURIComponent(no));if(r!==convReq)return;if(!d.no)throw Error('没找到这条记录');if(!d.thread_failed)doneCache.set(no,d);
+$('ctitle').textContent=convTitle({...d0,...d});$('csub').textContent=`${convWho({...d0,...d})?convWho({...d0,...d})+' · ':''}${no} · 收到 ${d.at||''} · 处理 ${d.done||''}`;$('cbody').innerHTML=bubbles(d.thread||[],d.text)+(d.reason?`<div class="cnote"><b>AI 判断：</b>${esc(d.reason)}</div>`:'')+(d.qa||[]).map(q=>`<div class="cnote"><b>问 AI：</b>${esc(q['问'])}<div class="readable">${readable(q['答'])}</div></div>`).join('');
 $('cfoot').innerHTML=d.sent?`<div class="sent"><div class="l">已发出${d.sent_at?' · '+esc(d.sent_at):''}</div>${esc(atText(d.sent))}</div>${d.confirm?`<div class="cl" style="margin-top:6px">确认方式：${esc(d.confirm)}</div>`:''}`:`<div class="cl">处理说明</div><div class="readable">${readable(d.why)}</div>`;scrollAnchor()}
 catch(e){if(r===convReq)$('cbody').innerHTML='<div class="empty">读取失败：'+esc(errText(e))+'</div>'}}
 
@@ -12983,12 +13355,16 @@ def restart(target, python):
         args=['schtasks','/Run','/TN','QA-群消息助手'] if query.returncode==0 else None
     else: args=None
     if args:
-        p=subprocess.run(args,capture_output=True)
-        if p.returncode: raise ValueError('重新启动后台失败：请把最新的部署文档交给 AI 按「覆盖升级」处理，或在提醒群回「升级」。')
-    else:
-        options={'creationflags':0x08000000} if os.name=='nt' else {'start_new_session':True,'preexec_fn':_default_sigterm}   # 新后台别继承忽略 SIGTERM
+        try: ok=subprocess.run(args,capture_output=True).returncode==0
+        except OSError: ok=False
+        if ok: return
+    # 没有服务管理器，或它起不来（如 macOS 有 plist 但服务没加载）：直接起后台，别让助手停着没人拉
+    options={'creationflags':0x08000000} if os.name=='nt' else {'start_new_session':True,'preexec_fn':_default_sigterm}   # 新后台别继承忽略 SIGTERM
+    try:
         with (root/'logs/后台.log').open('ab') as log:
             subprocess.Popen([python,str(root/'agent.py')],cwd=root,stdout=log,stderr=log,**options)
+    except OSError:
+        raise ValueError('重新启动后台失败：请把最新的部署文档交给 AI 按「覆盖升级」处理，或在提醒群回「升级」。') from None
 
 
 def finish_upgrade(stage, target, parent, python):
@@ -13080,7 +13456,8 @@ def migrate(cfg, home):
         return cfg, False
     if not is_legacy(cfg):                         # 全新安装（只有部署文档第 3 步的最小配置）或 4.0 向导里配的：不迁移，项目由向导按需建（12-02 首次安装 F2）
         return cfg, False
-    cids = list(cfg.get("groups", {})) + [c for c in cfg.get("readonly_groups", {}) if c not in cfg.get("groups", {})]
+    groups, readonly = cfg.get("groups") or {}, cfg.get("readonly_groups") or {}     # 老配置里可能写成 null
+    cids = list(groups) + [c for c in readonly if c not in groups]
     name = cfg.get("project") or os.path.basename(str(cfg.get("coordination_path") or "").rstrip("/\\")) or "我的项目"
     pid = "default"
     project = {"name": name, "groups": cids, "dir": home, "handbook": os.path.join(home, "工作手册.md"),
@@ -13355,6 +13732,8 @@ def list_project_packages(packages_dir=None, include_blank=False):
                 info = json.load(f)
         except (OSError, ValueError):
             pass
+        if not isinstance(info, dict):                 # project.json 写成数组等：当没有，用目录名
+            info = {}
         out.append({"id": d, "name": info.get("name") or d, "description": info.get("description", "")})
     return out
 
@@ -13386,8 +13765,11 @@ def list_role_packages(roles_dir=None):
             data = load_role_package(fn, base)
         except (OSError, ValueError):
             continue
+        if not isinstance(data, dict):                 # 顶层不是 {…}：这个岗位包不列，别让设置页 / 向导打不开
+            continue
+        roles = data.get("岗位") if isinstance(data.get("岗位"), list) else []
         out.append({"family": data.get("岗位族") or fn[:-5], "file": fn[:-5],
-                    "roles": [{"id": r.get("id"), "name": r.get("名称") or r.get("id"), "detail": r} for r in data.get("岗位", []) if r.get("id")]})
+                    "roles": [{"id": r.get("id"), "name": r.get("名称") or r.get("id"), "detail": r} for r in roles if isinstance(r, dict) and r.get("id")]})
     return out
 
 
@@ -13445,7 +13827,8 @@ STILL_SENDING = "还在发送，稍后用 list_items 确认（不在列表里就
 ACTIONS = {"send": "send", "edit_send": "edit_send", "skip": "drop", "done": "manual_done"}   # 会话里的叫法 → 操作台 /api/act 的动作名
 TAKE_WAIT = 50               # next_event 最多等 50 秒（Codex 的工具超时短）
 BEAT_SECONDS = 60            # 接管后后台每 60 秒发一次心跳（助手 10 分钟收不到就退回自己出稿）
-FOLLOW_MINUTES = 28          # --follow 跑这么久提示重开（Monitor 有时长上限）
+FOLLOW_RETRY_MAX = 300       # --follow 连不上助手时重试间隔的上限（秒）
+FOLLOW_MINUTES = 28         # --follow 跑这么久提示重开（Monitor 有时长上限）
 
 TOOLS = [
     {"name": "list_items",
@@ -13573,7 +13956,8 @@ def _uri_to_path(uri):
     u = urllib.parse.urlparse(str(uri or ""))
     if u.scheme != "file":
         return ""
-    p = urllib.request.url2pathname(u.path)        # 会顺带解开 %20 这类转义
+    path = re.sub(r"^/([A-Za-z])%3[Aa]", r"/\1:", u.path)   # Windows 客户端会把盘符冒号写成 %3A；只还原这一处，整段先解码会二次解码
+    p = urllib.request.url2pathname(path)          # 会顺带解开 %20 这类转义
     if os.name == "nt" and u.netloc:
         p = "\\\\" + u.netloc + p
     return p
@@ -13944,6 +14328,8 @@ def fmt_event(ev):
     head = "｜".join(x for x in (f"【{_field(ev.get('project'))}】事件 {_field(ev.get('id'))}", TYPE_LABEL.get(t, _field(t)), _field(ev.get("no")),
                                  _field(ev.get("group")), _field(ev.get("mode"))) if x)
     lines = [head]
+    if ev.get("redelivered"):
+        lines.append("（重发：之前领走后没交回；已在处理就忽略这条）")
     if t in ("message", "supplement"):
         if ev.get("of"):
             lines.append(f"（接着事件 {_field(ev['of'])} 说的）")
@@ -14061,7 +14447,7 @@ def follow(pid, tid, minutes=FOLLOW_MINUTES, wait=TAKE_WAIT):
     if not pid or not tid:                                                  # tid 必填：认准是这一次接管（审查低9）
         _say("[会话事件] 用法：--follow <项目> --tid <标识>（take_over 返回的整条命令照抄即可）")
         return 2
-    end, after = time.time() + minutes * 60, -1
+    end, after, down = time.time() + minutes * 60, -1, 0                     # down：连续连不上的次数
     while time.time() < end:
         w = max(0, min(wait, int(end - time.time()))) if after >= 0 else 0
         q = "/api/session/events?" + urllib.parse.urlencode({"project_id": pid, "tid": tid, "after": after, "wait": w})
@@ -14070,9 +14456,14 @@ def follow(pid, tid, minutes=FOLLOW_MINUTES, wait=TAKE_WAIT):
         except NoResponse:
             continue
         except ToolError as ex:
-            _say(f"[会话事件] 连不上群消息助手（{ex}），30 秒后再试")
-            time.sleep(30)
+            if not down:                                                    # 只说一次、不带事件前缀：Monitor 每行都唤醒会话，助手停着时别白烧额度
+                _say(f"[会话跟踪] 连不上群消息助手（{ex}），会自动重试，恢复后再提示；这行不是事件，不用调 next_event")
+            time.sleep(max(1, min(FOLLOW_RETRY_MAX, 30 * 2 ** min(down, 4), end - time.time())))   # 30 秒起逐次加倍，最长 5 分钟，不睡过结束时间
+            down += 1
             continue
+        if down:
+            _say("[会话跟踪] 已重新连上群消息助手，继续跟踪")
+            down = 0
         if r.get("gone"):
             _say(f"[会话事件] {r['gone']}，跟踪结束")
             return 0
@@ -14081,6 +14472,9 @@ def follow(pid, tid, minutes=FOLLOW_MINUTES, wait=TAKE_WAIT):
         for ev in r.get("events") or []:
             _say(f"[会话事件] 【{_field(ev.get('project'))}】{TYPE_LABEL.get(ev.get('type'), _field(ev.get('type')))} "
                  + " ".join(_field(x) for x in (ev.get("no"), ev.get("group"), ev.get("sender")) if x) + "（用 next_event 取全文）")
+        for ev in r.get("again") or []:                                     # 领走后回包可能丢了：只提示一次
+            _say(f"[会话事件] 【{_field(ev.get('project'))}】{TYPE_LABEL.get(ev.get('type'), _field(ev.get('type')))} "
+                 + " ".join(_field(x) for x in (ev.get("no"), ev.get("group"), ev.get("sender")) if x) + " 领走后还没交回（已在处理就忽略；没收到就用 next_event 再取）")
         after = int(r.get("seq") or 0)
     _say("[会话事件] 跟踪即将结束：请用 Monitor 重新运行同一条命令（心跳不受影响）")
     return 0

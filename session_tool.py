@@ -38,7 +38,8 @@ STILL_SENDING = "还在发送，稍后用 list_items 确认（不在列表里就
 ACTIONS = {"send": "send", "edit_send": "edit_send", "skip": "drop", "done": "manual_done"}   # 会话里的叫法 → 操作台 /api/act 的动作名
 TAKE_WAIT = 50               # next_event 最多等 50 秒（Codex 的工具超时短）
 BEAT_SECONDS = 60            # 接管后后台每 60 秒发一次心跳（助手 10 分钟收不到就退回自己出稿）
-FOLLOW_MINUTES = 28          # --follow 跑这么久提示重开（Monitor 有时长上限）
+FOLLOW_RETRY_MAX = 300       # --follow 连不上助手时重试间隔的上限（秒）
+FOLLOW_MINUTES = 28         # --follow 跑这么久提示重开（Monitor 有时长上限）
 
 TOOLS = [
     {"name": "list_items",
@@ -166,7 +167,8 @@ def _uri_to_path(uri):
     u = urllib.parse.urlparse(str(uri or ""))
     if u.scheme != "file":
         return ""
-    p = urllib.request.url2pathname(u.path)        # 会顺带解开 %20 这类转义
+    path = re.sub(r"^/([A-Za-z])%3[Aa]", r"/\1:", u.path)   # Windows 客户端会把盘符冒号写成 %3A；只还原这一处，整段先解码会二次解码
+    p = urllib.request.url2pathname(path)          # 会顺带解开 %20 这类转义
     if os.name == "nt" and u.netloc:
         p = "\\\\" + u.netloc + p
     return p
@@ -537,6 +539,8 @@ def fmt_event(ev):
     head = "｜".join(x for x in (f"【{_field(ev.get('project'))}】事件 {_field(ev.get('id'))}", TYPE_LABEL.get(t, _field(t)), _field(ev.get("no")),
                                  _field(ev.get("group")), _field(ev.get("mode"))) if x)
     lines = [head]
+    if ev.get("redelivered"):
+        lines.append("（重发：之前领走后没交回；已在处理就忽略这条）")
     if t in ("message", "supplement"):
         if ev.get("of"):
             lines.append(f"（接着事件 {_field(ev['of'])} 说的）")
@@ -654,7 +658,7 @@ def follow(pid, tid, minutes=FOLLOW_MINUTES, wait=TAKE_WAIT):
     if not pid or not tid:                                                  # tid 必填：认准是这一次接管（审查低9）
         _say("[会话事件] 用法：--follow <项目> --tid <标识>（take_over 返回的整条命令照抄即可）")
         return 2
-    end, after = time.time() + minutes * 60, -1
+    end, after, down = time.time() + minutes * 60, -1, 0                     # down：连续连不上的次数
     while time.time() < end:
         w = max(0, min(wait, int(end - time.time()))) if after >= 0 else 0
         q = "/api/session/events?" + urllib.parse.urlencode({"project_id": pid, "tid": tid, "after": after, "wait": w})
@@ -663,9 +667,14 @@ def follow(pid, tid, minutes=FOLLOW_MINUTES, wait=TAKE_WAIT):
         except NoResponse:
             continue
         except ToolError as ex:
-            _say(f"[会话事件] 连不上群消息助手（{ex}），30 秒后再试")
-            time.sleep(30)
+            if not down:                                                    # 只说一次、不带事件前缀：Monitor 每行都唤醒会话，助手停着时别白烧额度
+                _say(f"[会话跟踪] 连不上群消息助手（{ex}），会自动重试，恢复后再提示；这行不是事件，不用调 next_event")
+            time.sleep(max(1, min(FOLLOW_RETRY_MAX, 30 * 2 ** min(down, 4), end - time.time())))   # 30 秒起逐次加倍，最长 5 分钟，不睡过结束时间
+            down += 1
             continue
+        if down:
+            _say("[会话跟踪] 已重新连上群消息助手，继续跟踪")
+            down = 0
         if r.get("gone"):
             _say(f"[会话事件] {r['gone']}，跟踪结束")
             return 0
@@ -674,6 +683,9 @@ def follow(pid, tid, minutes=FOLLOW_MINUTES, wait=TAKE_WAIT):
         for ev in r.get("events") or []:
             _say(f"[会话事件] 【{_field(ev.get('project'))}】{TYPE_LABEL.get(ev.get('type'), _field(ev.get('type')))} "
                  + " ".join(_field(x) for x in (ev.get("no"), ev.get("group"), ev.get("sender")) if x) + "（用 next_event 取全文）")
+        for ev in r.get("again") or []:                                     # 领走后回包可能丢了：只提示一次
+            _say(f"[会话事件] 【{_field(ev.get('project'))}】{TYPE_LABEL.get(ev.get('type'), _field(ev.get('type')))} "
+                 + " ".join(_field(x) for x in (ev.get("no"), ev.get("group"), ev.get("sender")) if x) + " 领走后还没交回（已在处理就忽略；没收到就用 next_event 再取）")
         after = int(r.get("seq") or 0)
     _say("[会话事件] 跟踪即将结束：请用 Monitor 重新运行同一条命令（心跳不受影响）")
     return 0

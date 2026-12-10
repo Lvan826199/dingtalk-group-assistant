@@ -48,7 +48,8 @@ def migrate(cfg, home):
         return cfg, False
     if not is_legacy(cfg):                         # 全新安装（只有部署文档第 3 步的最小配置）或 4.0 向导里配的：不迁移，项目由向导按需建（12-02 首次安装 F2）
         return cfg, False
-    cids = list(cfg.get("groups", {})) + [c for c in cfg.get("readonly_groups", {}) if c not in cfg.get("groups", {})]
+    groups, readonly = cfg.get("groups") or {}, cfg.get("readonly_groups") or {}     # 老配置里可能写成 null
+    cids = list(groups) + [c for c in readonly if c not in groups]
     name = cfg.get("project") or os.path.basename(str(cfg.get("coordination_path") or "").rstrip("/\\")) or "我的项目"
     pid = "default"
     project = {"name": name, "groups": cids, "dir": home, "handbook": os.path.join(home, "工作手册.md"),

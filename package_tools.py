@@ -86,6 +86,8 @@ def list_project_packages(packages_dir=None, include_blank=False):
                 info = json.load(f)
         except (OSError, ValueError):
             pass
+        if not isinstance(info, dict):                 # project.json 写成数组等：当没有，用目录名
+            info = {}
         out.append({"id": d, "name": info.get("name") or d, "description": info.get("description", "")})
     return out
 
@@ -117,8 +119,11 @@ def list_role_packages(roles_dir=None):
             data = load_role_package(fn, base)
         except (OSError, ValueError):
             continue
+        if not isinstance(data, dict):                 # 顶层不是 {…}：这个岗位包不列，别让设置页 / 向导打不开
+            continue
+        roles = data.get("岗位") if isinstance(data.get("岗位"), list) else []
         out.append({"family": data.get("岗位族") or fn[:-5], "file": fn[:-5],
-                    "roles": [{"id": r.get("id"), "name": r.get("名称") or r.get("id"), "detail": r} for r in data.get("岗位", []) if r.get("id")]})
+                    "roles": [{"id": r.get("id"), "name": r.get("名称") or r.get("id"), "detail": r} for r in roles if isinstance(r, dict) and r.get("id")]})
     return out
 
 
