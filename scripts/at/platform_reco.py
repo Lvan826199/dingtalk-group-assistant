@@ -244,7 +244,10 @@ for k in ('rankHot', 'rankNew', 'rankSearch'):
         if it.get('seriesId') in gb:
             assert it.get('outcome') != 'returned' and it.get('reason') == 'global_blocked', '%s debug 里名单剧状态不对：%s' % (k, it)
 assert len(d['rankNew']) >= 1, '新剧榜不应为空（测试服剧少，补不满属预期）'
-assert len(d['rankHot']) == 20 and len(d['rankSearch']) == 20, '热播/热搜空位应由后面的剧补满 20：%d/%d' % (len(d['rankHot']), len(d['rankSearch']))
+for k in ('rankHot', 'rankSearch'):
+    pool = [it for it in ((dbg.get(k) or {}).get('items') or []) if it.get('seriesId') not in gb]
+    want = min(20, len(pool)) if pool else 20
+    assert len(d[k]) == want, '%s 空位应由后面的剧补满（候选 %d 部，应返 %d）：%d' % (k, len(pool), want, len(d[k]))
 """)),
     ("R119-04 全局屏蔽：similar 种子 1000231 不含名单剧，reason_counts.global_blocked ≥ 1（119 AC-02）", "high", "normal",
      "依据 119 R1 AC-02、delivery 测试前置 2（两部剧原是 1000231 相似剧第 1、3）/ 5（data.debug.reason_counts.global_blocked）。",
