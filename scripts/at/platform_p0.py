@@ -22,6 +22,8 @@ SERVER = os.environ.get("APP_SERVER_REPO") or os.path.expanduser("~/qa-workflow/
 PID = 903
 SUITE = {"name": "单接口全量（P0 核实）", "code": "p0-single",
          "description": "OPS-018 P0：合同 81 个接口里可安全调用的 63 个，每个接口正向 + 去必填 + 去可选 + 不带 token。期望值以代码和真实返回为准。"}
+# 12-14：按包版本开放的接口。期望码随环境 pf/appBuild 变（探测只用安卓 1010001，老包结果不能套到新包）
+BUILD_GATED = {"/api/task/push/report": ("a", 1010203, "071 推送任务只开安卓新任务包（服务端 supportsPushTask：aos 且 ≥ 后台 new_task_min_build_aos；12-14 19:3x 门槛在 1010300，20:1x 实测已放到 1010203，iOS 均 10404；门槛是后台配置，再变就改这里）")}
 SKIP_POSITIVE = {"/api/act/reward", "/api/v2/thirdPay/stripe/orderResult"}  # 待补数据重测（index/field 11-11 起 foid 从 index/tab 取，正向启用）
 REWARD = {"/api/task/ads/reward", "/api/task/ckin/ad/reward", "/api/task/ckin/reward", "/api/task/watch/reward",
           "/api/act/reward"}
@@ -148,6 +150,12 @@ def main():
             if path in REWARD:  # 奖励类：本档已领也算正常
                 asserts = [{"type": "status_code", "expected": 200, "mode": "hard"}]
                 teardown = "c = response.json().get('code')\nassert c in (0, 14001, 14003), 'code=%s message=%s' % (c, response.json().get('message'))"  # 14001 本档已领、14003 观看任务已过期
+            elif path in BUILD_GATED:
+                gpf, gmin, _ = BUILD_GATED[path]
+                asserts = [{"type": "status_code", "expected": 200, "mode": "hard"}]
+                teardown = (f"_on = self.get_env_value('pf') == '{gpf}' and int(self.get_env_value('appBuild')) >= {gmin}\n"
+                            "_exp = 0 if _on else 10404\n"
+                            "assert response.json().get('code') == _exp, '按包版本应返 %s，实际 %s %s' % (_exp, response.json().get('code'), response.json().get('message'))")
             elif pos["code"] != 0:
                 asserts = code_assert(pos["code"])
             if path not in resp_diff and pos["code"] == 0 and path not in REWARD:
@@ -155,7 +163,7 @@ def main():
                 asserts.append({"type": "json_schema", "expected": sch, "mode": "soft"})
             desc = f"{r.get('summary') or ''}。{doc}；P0 核实 code={pos['code']} {pos['message'] or ''}。" + \
                    ("返回结构与合同一致，带 Schema 断言。" if path not in resp_diff else "返回结构与合同有差异，见文档修正清单，合同改完后补 Schema 断言。")
-            title = f"{path} 正向" if pos["code"] == 0 or path in REWARD else f"{path} 按合同请求 → {pos['code']}（合同缺请求字段）"
+            title = f"{path} 按包版本：开放包返 0、其余 10404" if path in BUILD_GATED else f"{path} 正向" if pos["code"] == 0 or path in REWARD else f"{path} 按合同请求 → {pos['code']}（合同缺请求字段）"
             cases.append((flow, title, "high", "normal", desc, [],
                           step("positive", path, body(**b), params=params, asserts=asserts, setup=setup, teardown=teardown)))
         for k, v in (r.get("drop_required") or {}).items():
@@ -166,8 +174,8 @@ def main():
             group.setdefault((flow, "param"), []).append((f"{path} 缺必填 {k}" + (f"（{note}）" if note else ""),
                           step(f"drop {k}", path, body(**{x: y for x, y in b.items() if x != k}), params=params, setup=setup), exp))
         for k, v in (r.get("drop_optional") or {}).items():
-            if path == "/api/task/ckin/reward":
-                continue  # 和正向共用一档奖励，结果取决于顺序，不单独测
+            if path == "/api/task/ckin/reward" or path in BUILD_GATED:
+                continue  # BUILD_GATED：缺可选参数的结果同样随包版本变，由上面按版本的正向覆盖  # 和正向共用一档奖励，结果取决于顺序，不单独测
             group.setdefault((flow, "param"), []).append((f"{path} 缺可选 {k}",
                           step(f"drop {k}", path, body(**{x: y for x, y in b.items() if x != k}), params=params, setup=setup), v["code"]))
         if r.get("no_token") and (ROUTES.get(path) or {}).get("login"):  # 只对真有 @VerifyToken 的接口

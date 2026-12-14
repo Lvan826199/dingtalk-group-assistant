@@ -36,6 +36,14 @@ ENVS = [
      "vars": [("sid", "at-sid-06", "text"), ("pf", "a", "text"), ("appVersion", "1.1.1", "text"), ("appBuild", "1010103", "json"), ("series", "1000058", "json")]},
     {"name": "tac-ios-1010002", "desc": "测试服 iOS 1.1.0（appBuild 1010002，11-26 全量上线），独立自动化专用号 at-sid-07", "default": False,
      "vars": [("sid", "at-sid-07", "text"), ("pf", "i", "text"), ("appVersion", "1.1.0", "text"), ("appBuild", "1010002", "json"), ("series", "1000058", "json")]},
+    {"name": "tac-android-1010203", "desc": "测试服 Android 1.1.2（12-03 全量）（appBuild 1010203，合同维护人 12-14 核），独立自动化专用号 at-sid-09", "default": False,
+     "vars": [("sid", "at-sid-09", "text"), ("pf", "a", "text"), ("appVersion", "1.1.2", "text"), ("appBuild", "1010203", "json"), ("series", "1000058", "json")]},
+    {"name": "tac-ios-1010204", "desc": "测试服 iOS 1.1.2（12-09 发布）（appBuild 1010204，合同维护人 12-14 核），独立自动化专用号 at-sid-10", "default": False,
+     "vars": [("sid", "at-sid-10", "text"), ("pf", "i", "text"), ("appVersion", "1.1.2", "text"), ("appBuild", "1010204", "json"), ("series", "1000058", "json")]},
+    {"name": "tac-android-1010300", "desc": "测试服 Android 1.1.3 提测包 #292（appBuild 1010300，合同维护人 12-14 核），独立自动化专用号 at-sid-11", "default": False,
+     "vars": [("sid", "at-sid-11", "text"), ("pf", "a", "text"), ("appVersion", "1.1.3", "text"), ("appBuild", "1010300", "json"), ("series", "1000058", "json")]},
+    {"name": "tac-ios-1010301", "desc": "测试服 iOS 1.1.3 提测包 #275（appBuild 1010301，合同维护人 12-14 核），独立自动化专用号 at-sid-12", "default": False,
+     "vars": [("sid", "at-sid-12", "text"), ("pf", "i", "text"), ("appVersion", "1.1.3", "text"), ("appBuild", "1010301", "json"), ("series", "1000058", "json")]},
 ]
 FLOW = "第一批核心接口（22 个）"
 SUITE = {"name": "第一批核心接口回归", "code": "batch1",

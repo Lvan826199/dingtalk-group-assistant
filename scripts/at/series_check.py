@@ -18,6 +18,10 @@ from client import Client  # noqa: E402
 T = open(os.path.expanduser("~/.config/aitest/token")).read().strip()
 B = "http://aitest.example.internal:8000/api/v1/projects/903"
 ENVS = {  # 平台环境 id → 账号
+    "173": ("at-sid-11", "a", "1.1.3", 1010300),   # Android 1.1.3 / 1010300（12-14 加）
+    "174": ("at-sid-12", "i", "1.1.3", 1010301),   # iOS 1.1.3 / 1010301（12-14 加）
+    "171": ("at-sid-09", "a", "1.1.2", 1010203),   # Android 1.1.2 / 1010203（12-14 加）
+    "172": ("at-sid-10", "i", "1.1.2", 1010204),   # iOS 1.1.2 / 1010204（12-14 加）
     "170": ("at-sid-07", "i", "1.1.0", 1010002),   # iOS 1.1.0（11-26 全量上线，11-27 加）
     "169": ("at-sid-06", "a", "1.1.1", 1010103),
     "168": ("at-sid-05", "a", "1.1.1", 1010102),
