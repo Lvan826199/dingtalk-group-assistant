@@ -11,7 +11,7 @@ SERVER="${APP_SERVER_REPO:-$HOME/qa-workflow/mirrors/backend-server}"
 git -C "$SERVER" fetch -q origin
 BUILD=$(curl -s -m 10 https://api-test.example.com/actuator/info | python3 -I -c "import json,sys;print(json.load(sys.stdin)['git']['commit']['id'])")
 # 12-01 合同维护人：合同以测试服当前部署的提交为准（候选期是 master 的提交，切回后是 dev），取不到再退回 origin/dev
-export CONTRACT_REF=$(git -C "$SERVER" rev-parse --verify -q "$BUILD^{commit}" || echo origin/dev)
+export CONTRACT_REF=${CONTRACT_REF:-$(git -C "$SERVER" rev-parse --verify -q "$BUILD^{commit}" || echo origin/dev)}   # 12-16 可用 CONTRACT_REF=<commit> 覆盖（合同先于部署合入时）
 REV=$(git -C "$SERVER" log -1 --format=%h "$CONTRACT_REF" -- api/openapi/)
 D=$(date +%F)
 echo "合同 $REV  测试服 $BUILD  $D"
