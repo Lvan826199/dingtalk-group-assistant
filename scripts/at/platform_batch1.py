@@ -41,7 +41,7 @@ ENVS = [
     {"name": "tac-ios-1010204", "desc": "测试服 iOS 1.1.2（12-09 发布）（appBuild 1010204，合同维护人 12-14 核），独立自动化专用号 at-sid-10", "default": False,
      "vars": [("sid", "at-sid-10", "text"), ("pf", "i", "text"), ("appVersion", "1.1.2", "text"), ("appBuild", "1010204", "json"), ("series", "1000058", "json")]},
     {"name": "tac-android-1010300", "desc": "测试服 Android 1.1.3 提测包 #292（appBuild 1010300，合同维护人 12-14 核），独立自动化专用号 at-sid-11", "default": False,
-     "vars": [("sid", "at-sid-11", "text"), ("pf", "a", "text"), ("appVersion", "1.1.3", "text"), ("appBuild", "1010300", "json"), ("series", "1000058", "json")]},
+     "vars": [("sid", "at-sid-11", "text"), ("pf", "a", "text"), ("appVersion", "1.1.3", "text"), ("appBuild", "1010300", "json"), ("series", "1000043", "json")]},
     {"name": "tac-ios-1010301", "desc": "测试服 iOS 1.1.3 提测包 #275（appBuild 1010301，合同维护人 12-14 核），独立自动化专用号 at-sid-12", "default": False,
      "vars": [("sid", "at-sid-12", "text"), ("pf", "i", "text"), ("appVersion", "1.1.3", "text"), ("appBuild", "1010301", "json"), ("series", "1000058", "json")]},
 ]
