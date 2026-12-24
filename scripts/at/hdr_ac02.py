@@ -88,7 +88,7 @@ def build():
     for it in sorted(src, key=lambda x: x["sort_order"]):
         cd = sc.req("GET", f"/api-test-cases/{it['case_id']}/case-data")["data"]["case_data"]
         meta0 = sc.req("GET", f"/api-test-cases/{it['case_id']}")["data"]
-        if (cd["request"].get("path") or "").startswith("/api/go/comment/"):
+        if os.environ.get("INCLUDE_GO_COMMENT") != "1" and (cd["request"].get("path") or "").startswith("/api/go/comment/"):   # 12-24 合同维护人：26 条也要跑请求头传法
             dropped.append(cd["name"])
             continue
         if "X-Internal-Key" in (cd["request"].get("headers") or {}):

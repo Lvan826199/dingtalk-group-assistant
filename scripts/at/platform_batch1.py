@@ -88,6 +88,7 @@ eds = []
 for s in (d.get('seds') or []):
     eds += (s.get('eds') or [])
 assert eds, '剧详情没有分集'
+self.set_env_value('bonus_usable', 0 if d.get('bonusUsable') is False else 1)   # 12-24：剧不能用 bonus 时只扣金币（1000053 bonusUsable=false）
 lock = d.get('lockEpisode')
 hist = self.get_env_value('unlock_hist') or []
 done = set([i.get('episodeId') for i in hist if i.get('seriesId') == int(self.get_env_value('series'))])
@@ -191,7 +192,8 @@ CASES = [
           teardown=BALANCE % ("balance1", "balance1") + "assert abs((self.get_env_value('balance0') - self.get_env_value('balance1')) - self.get_env_value('price')) < 1e-6, "
                    "'余额 %s → %s，价格 %s' % (self.get_env_value('balance0'), self.get_env_value('balance1'), self.get_env_value('price'))\n"
                    "b0, b1, pr = float(self.get_env_value('balance0_bonus')), float(self.get_env_value('balance1_bonus')), float(self.get_env_value('price'))\n"
-                   "assert b0 - b1 >= min(pr, b0) - 1e-6, 'bonus 应先扣：bonus %s → %s，价格 %s' % (b0, b1, pr)")),  # S5：bonus 先扣（bonus 过期只会扣更多，不会误判）
+                   "if str(self.get_env_value('bonus_usable')) in ('0', 'False', 'false'):\n    assert abs(b0 - b1) < 1e-6, '剧不能用 bonus，bonus 不应变：%s → %s' % (b0, b1)\n"
+                   "else:\n    assert b0 - b1 >= min(pr, b0) - 1e-6, 'bonus 应先扣：bonus %s → %s，价格 %s' % (b0, b1, pr)")),  # S5：bonus 先扣（bonus 过期只会扣更多，不会误判）
     ("C1 重复解锁不再扣费", "high", "normal", "",
      [step("unlock again", "/api/episode/unlock", body(seriesId="{{series}}", cate=2, episodes=unlock_eps("paid_ep", "paid_sno", "price")))],
      step("rich after repeat", "/api/user/rich", body(),
